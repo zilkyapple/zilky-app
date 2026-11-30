@@ -9,7 +9,7 @@ import { distribuirPago, estadoCuota, calcularMora } from '../lib/mora.js';
 import { getCredito, actualizarEstadoCredito } from '../repositories/creditos.js';
 import { listCuotasPorCredito, actualizarCuota } from '../repositories/cuotas.js';
 import { getNegocio } from '../repositories/negocios.js';
-import { crearPago, crearAplicacion, sumarSaldoFavor, getSaldoFavor } from '../repositories/pagos.js';
+import { crearPago, crearAplicacion, sumarSaldoFavor, getSaldoFavorAplicable } from '../repositories/pagos.js';
 import { crearComprobante } from '../repositories/comprobantes.js';
 import { normalizarFechaPago } from '../lib/replayPagos.js';
 import { reconstruirCreditoSiHistorico } from './fechaPagoService.js';
@@ -163,7 +163,7 @@ export async function aplicarSaldoFavorACredito({ credito_id, fecha_hora = nowAR
     const credito = await getCredito(credito_id);
     if (!credito) throw badRequest('Crédito no encontrado');
     await db.lockClienteNegocio(credito.cliente_id, credito.negocio_id);
-    const saldo = await getSaldoFavor(credito.cliente_id, credito.negocio_id);
+    const saldo = await getSaldoFavorAplicable(credito.cliente_id, credito.negocio_id);
     if (!(saldo > 0)) return null;
     const negocio = await getNegocio(credito.negocio_id);
     const fecha = normalizarFechaPago(fecha_hora).slice(0, 10);

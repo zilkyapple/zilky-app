@@ -170,12 +170,36 @@ test('pago general: validaciones y permisos', async () => {
   assert.equal(await deuda(v.credito.id), 1_000_000, 'nada se descontó');
 });
 
-test('saldos a favor previos a este cambio en cero: la próxima compra no descuenta nada', async () => {
+test('saldos a favor que ya existían antes del cambio no se descuentan solos; solo el saldo nuevo', async () => {
   const c = await cliente('Previo');
   await venta(c, 1_000_000, { fecha: addDays(hoy, -5) });
-  await pagoGeneral(c, 1_500_000);
-  await pool.query('UPDATE saldo_favor SET monto_centavos=0 WHERE cliente_id=$1', [c.id]);
+  // Simula un saldo viejo (anterior al cambio): queda reservado y no se toca.
+  await pool.query('INSERT INTO saldo_favor(cliente_id,negocio_id,monto_centavos,reservado_previo_centavos) VALUES($1,$2,700000,700000)', [c.id, negocio.id]);
   const v = await venta(c, 1_000_000);
-  assert.equal(v.saldoFavorAplicado, null);
+  assert.equal(v.saldoFavorAplicado, null, 'el saldo viejo no se descuenta');
+  assert.equal(await saldoFavor(c), 700_000);
   assert.equal(await deuda(v.credito.id), 1_000_000);
+  // Entrega de más hoy: 2 compras de 10.000, entrega 23.000 → 3.000 nuevos a favor.
+  await pagoGeneral(c, 2_300_000);
+  assert.equal(await saldoFavor(c), 1_000_000);
+  const ficha = (await api(`/clientes/${c.id}?negocio_id=${negocio.id}`)).body;
+  assert.equal(ficha.saldosFavorAplicables[negocio.id], 300_000);
+  const sig = await venta(c, 2_000_000);
+  assert.equal(sig.saldoFavorAplicado.monto_centavos, 300_000, 'solo se descuenta lo nuevo');
+  assert.equal(await saldoFavor(c), 700_000, 'el saldo viejo sigue igual');
+  assert.equal(await deuda(sig.credito.id), 1_700_000);
+});
+
+test('la migración reserva los saldos existentes una sola vez', async () => {
+  const c = await cliente('Migra');
+  await pool.query('INSERT INTO saldo_favor(cliente_id,negocio_id,monto_centavos) VALUES($1,$2,400000)', [c.id, negocio.id]);
+  const fila = async () => (await pool.query('SELECT monto_centavos,reservado_previo_centavos r FROM saldo_favor WHERE cliente_id=$1', [c.id])).rows[0];
+  assert.equal((await fila()).r, 0, 'una fila nueva no nace reservada');
+  await pool.query('ALTER TABLE saldo_favor ALTER COLUMN reservado_previo_centavos DROP NOT NULL');
+  await pool.query('UPDATE saldo_favor SET reservado_previo_centavos=NULL WHERE cliente_id=$1', [c.id]);
+  await migrate();
+  assert.equal((await fila()).r, 400_000, 'lo que ya existía queda reservado');
+  await migrate();
+  assert.equal((await fila()).r, 400_000);
+  assert.equal((await fila()).monto_centavos, 400_000, 'el saldo no cambia');
 });

@@ -1162,7 +1162,8 @@ function comprasConDeuda(c, negocioId) {
 function saldoFavorHtml(c) {
   const filas = Object.entries(c.saldosFavor || {}).filter(([, v]) => Number(v) > 0);
   if (!filas.length) return '';
-  return `<div class="field-hint" style="margin-top:10px;color:var(--success,inherit)">${filas.map(([n, v]) => `Saldo a favor${Object.keys(c.saldosFavor).length > 1 ? ` en ${esc(negocioNombre(n))}` : ''}: <strong>${esc(formatARS(Number(v)))}</strong>`).join(' · ')} · se descuenta solo en la próxima compra.</div>`;
+  const aplicables = c.saldosFavorAplicables || {};
+  return `<div class="field-hint" style="margin-top:10px">${filas.map(([n, v]) => { const ap = Number(aplicables[n]) || 0; return `Saldo a favor${Object.keys(c.saldosFavor).length > 1 ? ` en ${esc(negocioNombre(n))}` : ''}: <strong>${esc(formatARS(Number(v)))}</strong>${ap > 0 ? ` · ${esc(formatARS(ap))} se descuenta${ap < Number(v) ? 'n' : ''} solo en la próxima compra` : ''}`; }).join(' · ')}</div>`;
 }
 function pagoGeneralBotonHtml(c) {
   const negocios = [...new Set((c.creditos || []).filter(cr => comprasConDeuda(c, cr.negocio_id).some(x => x.cr.id === cr.id)).map(cr => cr.negocio_id))];
