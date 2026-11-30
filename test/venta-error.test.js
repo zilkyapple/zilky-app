@@ -224,7 +224,6 @@ async function fixtureFinanciero() {
   const cliente = await crearCliente({ nombre: 'Pagos', apellido: 'QA', negocio_id: negocio.id });
   const producto = await crearProducto({ negocio_id: negocio.id, nombre: 'Producto financiero QA', stock: 8 });
   const creditoReal = await nuevaVenta(negocio, cliente);
-  await registrarPago({ credito_id: creditoReal.credito.id, monto_centavos: 110000, fecha_hora: `${hoy}T12:00:00-03:00`, usuario_id: admin.id });
   const otraTienda = await nuevaVenta(otroNegocio, cliente);
   await registrarPago({ credito_id: otraTienda.credito.id, monto_centavos: 130000, fecha_hora: `${hoy}T12:00:00-03:00`, usuario_id: admin.id });
   await asignarNegocio(empleado.id, negocio.id, { 'ventas.crear': true, 'clientes.ver': true, 'pagos.registrar': true });
@@ -233,6 +232,7 @@ async function fixtureFinanciero() {
   const caja = await guardarCaja(null, { nombre: 'QA caja de error', activa: true, arqueo: false, modalidad: 'negocio', negocios: [negocio.id] }, admin.id);
   const sesion = await abrirCaja(caja.id, { inicial: 1000, solicitud_id: randomUUID() }, admin.id);
   const f = { ...await nuevaVenta(negocio, cliente, { producto, total: 200000, entrega: 50000, vendedor: empleado }), negocio, cliente, producto };
+  await registrarPago({ credito_id: creditoReal.credito.id, monto_centavos: 110000, fecha_hora: `${hoy}T12:00:00-03:00`, usuario_id: admin.id });
   await cobrar(f, 25000);
   await cobrar(f, 145000);
   await pool.query('UPDATE cuotas SET mora_generada_centavos=4000 WHERE id=$1', [f.cuotas[0].id]);
