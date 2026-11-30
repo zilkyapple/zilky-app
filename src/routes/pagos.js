@@ -1,6 +1,6 @@
 import { vistaMora, perdonarMora } from '../services/moraService.js';
 import { Router } from 'express';
-import { registrarPago } from '../services/pagosService.js';
+import { registrarPago, registrarPagoCliente } from '../services/pagosService.js';
 import { getCredito } from '../repositories/creditos.js';
 import { requirePermiso, exigirPermisoNegocio, requireAdmin } from '../middleware/authorize.js';
 import { negocioSolicitado } from '../middleware/authorize.js';
@@ -32,6 +32,17 @@ pagosRouter.post('/', requirePermiso('pagos.registrar'), async (req, res, next) 
     if (!credito) return res.status(400).json({ error: 'Crédito no encontrado' });
     exigirPermisoNegocio(req, credito.negocio_id, 'pagos.registrar');
     res.status(201).json(await registrarPago({ ...req.body, usuario_id: req.usuarioId }));
+  } catch (err) { next(err); }
+});
+
+// Pago general: se descuenta de la compra más vieja a la más nueva del cliente en un negocio.
+pagosRouter.post('/cliente', requirePermiso('pagos.registrar'), async (req, res, next) => {
+  try {
+    const { cliente_id, negocio_id } = req.body;
+    if (!cliente_id || !negocio_id) return res.status(400).json({ error: 'cliente_id y negocio_id son obligatorios' });
+    exigirPermisoNegocio(req, negocio_id, 'pagos.registrar');
+    const { monto_centavos, fecha_hora, medio_pago, nota } = req.body;
+    res.status(201).json(await registrarPagoCliente({ cliente_id, negocio_id, monto_centavos, fecha_hora, medio_pago, nota, usuario_id: req.usuarioId }));
   } catch (err) { next(err); }
 });
 

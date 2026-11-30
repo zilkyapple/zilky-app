@@ -9,12 +9,13 @@ import { distribuirPago, estadoCuota, calcularMora } from '../lib/mora.js';
 import { getCredito, actualizarEstadoCredito } from '../repositories/creditos.js';
 import { listCuotasPorCredito, actualizarCuota } from '../repositories/cuotas.js';
 import { getNegocio } from '../repositories/negocios.js';
-import { crearPago, crearAplicacion, sumarSaldoFavor } from '../repositories/pagos.js';
+import { crearPago, crearAplicacion, sumarSaldoFavor, getSaldoFavorAplicable } from '../repositories/pagos.js';
 import { crearComprobante } from '../repositories/comprobantes.js';
 import { normalizarFechaPago } from '../lib/replayPagos.js';
 import { reconstruirCreditoSiHistorico } from './fechaPagoService.js';
 import { getComprobantePorPago } from '../repositories/comprobantes.js';
 import { getPago, listAplicacionesPorPago } from '../repositories/pagos.js';
+import { repartirPagoEntreCompras } from '../lib/repartoPago.js';
 
 export async function registrarPago(input) {
   return db.transaction(async () => {
@@ -112,6 +113,68 @@ export async function registrarPago(input) {
   if(reconstruido)return reconstruido;
   await auditar('pago',pago.id,'crear',null,pago,usuario_id);
   return { pago, comprobante, aplicaciones, remanente, saldoAnterior, saldoPosterior, estadoCredito };
+  });
+}
+
+// Pago general del cliente (botón "Registrar pago" de la deuda total).
+// Descuenta de la compra más vieja a la más nueva dentro de un mismo negocio.
+// Cada compra queda con su propio pago y comprobante, así se ve el detalle en cada una.
+// Todo ocurre en una sola transacción: si falla una parte, no se registra nada.
+export async function registrarPagoCliente(input) {
+  return db.transaction(async () => {
+    const { cliente_id, negocio_id, monto_centavos, fecha_hora: fechaIngresada = nowAR(), medio_pago = 'efectivo', nota = null, usuario_id = null } = input;
+    if (!cliente_id || !negocio_id) throw badRequest('cliente_id y negocio_id son obligatorios');
+    integer(monto_centavos, 'monto_centavos', { min: 1 });
+    const fecha_hora = normalizarFechaPago(fechaIngresada);
+    if (typeof fecha_hora !== 'string' || !Number.isFinite(Date.parse(fecha_hora))) throw badRequest('fecha_hora inválida');
+    dateISO(fecha_hora.slice(0, 10));
+    await db.lockClienteNegocio(cliente_id, negocio_id);
+    const negocio = await getNegocio(negocio_id);
+    if (!negocio) throw badRequest('Negocio no encontrado');
+    const fecha = fecha_hora.slice(0, 10);
+    const creditos = await db.prepare(`SELECT cr.id, cr.fecha_inicio, cr.created_at FROM creditos cr JOIN ventas v ON v.id=cr.venta_id
+      WHERE cr.cliente_id=? AND cr.negocio_id=? AND COALESCE(v.estado,'') NOT IN ('anulada','devuelta')`).all(cliente_id, negocio_id);
+    const cuentas = [];
+    for (const cr of creditos) {
+      const cuotas = await listCuotasPorCredito(cr.id);
+      const pendiente = cuotas.filter((c) => !c.estado_manual)
+        .reduce((s, c) => s + Math.max(0, c.saldo_pendiente_centavos || 0) + Math.max(0, calcularMora(c, negocio, fecha).pendiente || 0), 0);
+      cuentas.push({ credito_id: cr.id, fecha_inicio: cr.fecha_inicio, created_at: cr.created_at, pendiente_centavos: pendiente });
+    }
+    const reparto = repartirPagoEntreCompras(cuentas, monto_centavos);
+    if (!reparto.length) throw badRequest('El cliente no tiene deuda pendiente en este negocio');
+    const detalle = reparto.length > 1 ? `Pago general repartido en ${reparto.length} compras` : 'Pago general';
+    const notaFinal = nota ? `${detalle} · ${nota}` : detalle;
+    const resultados = [];
+    for (const parte of reparto) {
+      const r = await registrarPago({ credito_id: parte.credito_id, monto_centavos: parte.monto_centavos, fecha_hora, medio_pago, nota: notaFinal, usuario_id });
+      resultados.push({ credito_id: parte.credito_id, monto_centavos: parte.monto_centavos, pago: r.pago, comprobante: r.comprobante, remanente: r.remanente || 0 });
+    }
+    return { reparto: resultados, monto_centavos, saldo_a_favor_centavos: resultados.reduce((s, r) => s + (r.remanente || 0), 0) };
+  });
+}
+
+// Descuenta el saldo a favor del cliente (en ese negocio) de una compra con deuda.
+// Queda como un pago de la compra con medio "saldo_a_favor": se ve en la compra y en su
+// comprobante, no entra a caja y no se cuenta como cobrado (ese dinero ya se cobró antes).
+export const MEDIO_SALDO_FAVOR = 'saldo_a_favor';
+export async function aplicarSaldoFavorACredito({ credito_id, fecha_hora = nowAR(), usuario_id = null }) {
+  return db.transaction(async () => {
+    const credito = await getCredito(credito_id);
+    if (!credito) throw badRequest('Crédito no encontrado');
+    await db.lockClienteNegocio(credito.cliente_id, credito.negocio_id);
+    const saldo = await getSaldoFavorAplicable(credito.cliente_id, credito.negocio_id);
+    if (!(saldo > 0)) return null;
+    const negocio = await getNegocio(credito.negocio_id);
+    const fecha = normalizarFechaPago(fecha_hora).slice(0, 10);
+    const cuotas = await listCuotasPorCredito(credito_id);
+    const deuda = cuotas.filter((c) => !c.estado_manual)
+      .reduce((s, c) => s + Math.max(0, c.saldo_pendiente_centavos || 0) + Math.max(0, calcularMora(c, negocio, fecha).pendiente || 0), 0);
+    const monto = Math.min(saldo, deuda);
+    if (monto <= 0) return null;
+    await sumarSaldoFavor(credito.cliente_id, credito.negocio_id, -monto);
+    const r = await registrarPago({ credito_id, monto_centavos: monto, fecha_hora, medio_pago: MEDIO_SALDO_FAVOR, nota: 'Saldo a favor descontado automáticamente', usuario_id });
+    return { monto_centavos: monto, pago: r.pago, comprobante: r.comprobante, saldo_restante_centavos: saldo - monto + (r.remanente || 0) };
   });
 }
 

@@ -6,7 +6,7 @@ import { db } from '../db/connection.js';
 import { crearCliente, listClientes, getCliente, buscarClientes, buscarDuplicados, actualizarSeguimiento, listClientesFinalizados, listClientesPorNegocio, listClientesPorNegocios } from '../repositories/clientes.js';
 import { listCreditosPorCliente } from '../repositories/creditos.js';
 import { listCuotasPorCredito } from '../repositories/cuotas.js';
-import { listPagosPorCliente, getSaldoFavor } from '../repositories/pagos.js';
+import { listPagosPorCliente, getSaldoFavor, getSaldoFavorAplicable } from '../repositories/pagos.js';
 import { estadoCuota, calcularMora } from '../lib/mora.js';
 import { getNegocio } from '../repositories/negocios.js';
 import { todayAR, diffDays } from '../lib/dates.js';
@@ -244,10 +244,11 @@ clientesRouter.get('/:id', requirePermiso('clientes.ver'), async (req, res, next
     }
 
     // Saldo a favor es por negocio, se muestra desglosado.
-    const saldosFavor = {};
+    const saldosFavor = {}, saldosFavorAplicables = {};
     for (const negId of negociosInvolucrados) {
       if (!negociosPermitidos || negociosPermitidos.includes(negId)) {
         saldosFavor[negId] = await getSaldoFavor(req.params.id, negId);
+        saldosFavorAplicables[negId] = await getSaldoFavorAplicable(req.params.id, negId);
       }
     }
 
@@ -279,7 +280,7 @@ clientesRouter.get('/:id', requirePermiso('clientes.ver'), async (req, res, next
       historial: await historialFinancieroCliente(req.params.id, negociosPermitidos),
       gestionCobranza: await gestionCliente(req.params.id, negociosPermitidos),
       contactosCobranza: await contactosCliente(req.params.id, negociosPermitidos),
-      saldosFavor,
+      saldosFavor, saldosFavorAplicables,
     });
   } catch (err) { next(err); }
 });

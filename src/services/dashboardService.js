@@ -63,8 +63,8 @@ export async function resumenGeneral(negocioId = null) {
   const clientesConDeuda = new Set(cuotas.map((c) => c.cliente_id)).size;
 
   const { sql: nf, params: np } = buildNegocioFilter(negocioId);
-  const cajaHoyRow = await db.prepare(`SELECT COALESCE(SUM(monto_centavos),0) t FROM pagos WHERE substr(fecha_hora,1,10) = ? ${nf.replace('cr.negocio_id', 'negocio_id')} AND anulado = 0`).get(today, ...np);
-  const cajaMesRow = await db.prepare(`SELECT COALESCE(SUM(monto_centavos),0) t FROM pagos WHERE substr(fecha_hora,1,7) = ? ${nf.replace('cr.negocio_id', 'negocio_id')} AND anulado = 0`).get(mesActual, ...np);
+  const cajaHoyRow = await db.prepare(`SELECT COALESCE(SUM(monto_centavos),0) t FROM pagos WHERE substr(fecha_hora,1,10) = ? ${nf.replace('cr.negocio_id', 'negocio_id')} AND anulado = 0 AND COALESCE(medio_pago,'')<>'saldo_a_favor'`).get(today, ...np);
+  const cajaMesRow = await db.prepare(`SELECT COALESCE(SUM(monto_centavos),0) t FROM pagos WHERE substr(fecha_hora,1,7) = ? ${nf.replace('cr.negocio_id', 'negocio_id')} AND anulado = 0 AND COALESCE(medio_pago,'')<>'saldo_a_favor'`).get(mesActual, ...np);
   const capitalColocadoRow = await db.prepare(`SELECT COALESCE(SUM(cr.saldo_financiado_centavos),0) t FROM creditos cr LEFT JOIN ventas v ON v.id=cr.venta_id WHERE COALESCE(v.estado,'activa') NOT IN ('anulada','devuelta') ${nf}`).get(...np);
   const ventasVendidoRow = await db.prepare(`SELECT COALESCE(SUM(monto_total_centavos-devolucion_centavos),0) t FROM ventas WHERE 1=1 ${nf.replace('cr.negocio_id', 'negocio_id')}`).get(...np);
   // Confirming a web order is its sale; collecting it does not create another
@@ -231,7 +231,7 @@ export async function historialFinancieroCliente(clienteId, negocioId = null) {
     FROM cuotas cu JOIN creditos cr ON cr.id = cu.credito_id LEFT JOIN ventas v ON v.id=cr.venta_id
     WHERE cr.cliente_id = ? AND COALESCE(v.estado,'activa') NOT IN ('anulada','devuelta') ${fc.sql}
   `).get(...argsCuotas);
-  const cobradoRow = await db.prepare(`SELECT COALESCE(SUM(monto_centavos),0) t FROM pagos WHERE cliente_id = ? AND anulado = 0 ${fv.sql}`).get(...argsPagos);
+  const cobradoRow = await db.prepare(`SELECT COALESCE(SUM(monto_centavos),0) t FROM pagos WHERE cliente_id = ? AND anulado = 0 AND COALESCE(medio_pago,'')<>'saldo_a_favor' ${fv.sql}`).get(...argsPagos);
   const fechasRow = await db.prepare(`SELECT MAX(fecha) t FROM ventas WHERE cliente_id = ? AND estado NOT IN ('anulada','devuelta') ${fv.sql}`).get(...argsVentas);
   const ultimoPagoRow = await db.prepare(`SELECT MAX(fecha_hora) t FROM pagos WHERE cliente_id = ? AND anulado = 0 ${fv.sql}`).get(...argsPagos);
   const finalizadasRow = await db.prepare(`SELECT COUNT(*)::int t FROM creditos cr LEFT JOIN ventas v ON v.id=cr.venta_id WHERE cr.cliente_id = ? ${fc.sql} AND cr.estado = 'finalizado' AND COALESCE(v.estado,'activa') NOT IN ('anulada','devuelta')`).get(...argsCreditos);

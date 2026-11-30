@@ -3,7 +3,7 @@ import {solicitudId,huella,fail} from '../lib/solicitud.js';
 import {acordarComision} from './comisionesService.js';
 import {integer,dateISO} from '../lib/validation.js';
 import { agregarIncidencia } from './incidenciasService.js';
-import {registrarEntregaInicial} from './pagosService.js';
+import {registrarEntregaInicial,aplicarSaldoFavorACredito} from './pagosService.js';
 import {auditar} from '../lib/audit.js';
 import { db } from '../db/connection.js';
 import { id } from '../lib/id.js';
@@ -151,17 +151,23 @@ async function crearVentaInterna(input, reservaInterna) {
 
   if(saldoFinanciado===0) await db.prepare("UPDATE creditos SET estado='finalizado' WHERE id=?").run(credito.id);
   let entregaInicial=null;
-  if(entrega_inicial_centavos>0) entregaInicial=await registrarEntregaInicial({credito_id:credito.id,monto_centavos:entrega_inicial_centavos,fecha_hora:reservaInterna?.fechaHoraCobro||(fecha===todayAR()?nowAR():`${fecha}T12:00:00-03:00`),medio_pago:input.medio_pago_entrega || 'no_especificado',usuario_id:input.usuario_id || null});
+  const fechaHoraVenta=reservaInterna?.fechaHoraCobro||(fecha===todayAR()?nowAR():`${fecha}T12:00:00-03:00`);
+  if(entrega_inicial_centavos>0) entregaInicial=await registrarEntregaInicial({credito_id:credito.id,monto_centavos:entrega_inicial_centavos,fecha_hora:fechaHoraVenta,medio_pago:input.medio_pago_entrega || 'no_especificado',usuario_id:input.usuario_id || null});
   await auditar('venta',ventaId,'crear',null,{negocio_id,cliente_id,monto_total_centavos,entrega_inicial_centavos,credito_id:credito.id},input.usuario_id||null);
   await acordarComision(ventaId,input.comision_usuario_id||input.usuario_id);
   const cuotasCreadas=await listCuotasPorCredito(credito.id);
   const estadoInicial=saldoFinanciado===0?'finalizada_correctamente':cuotasCreadas.some(c=>c.fecha_vencimiento<fecha)?'atrasada':'al_dia';
   await agregarIncidencia({creditoId:credito.id,tipo:estadoInicial,fecha,clave:`venta:${ventaId}`,usuarioId:input.usuario_id||null});
+  // Si el cliente tenía saldo a favor en este negocio, se descuenta de esta compra.
+  const saldoFavorAplicado=saldoFinanciado>0&&!reservaInterna&&!cliente.consumidor_final_negocio
+    ?await aplicarSaldoFavorACredito({credito_id:credito.id,fecha_hora:fechaHoraVenta,usuario_id:input.usuario_id||null}):null;
+  if(saldoFavorAplicado)advertencias.push(`Se descontó el saldo a favor del cliente: ${(saldoFavorAplicado.monto_centavos/100).toLocaleString('es-AR',{style:'currency',currency:'ARS'})}.`);
   const respuesta = {
     entregaInicial,
+    saldoFavorAplicado:saldoFavorAplicado?{monto_centavos:saldoFavorAplicado.monto_centavos,pago_id:saldoFavorAplicado.pago.id,saldo_restante_centavos:saldoFavorAplicado.saldo_restante_centavos}:null,
     venta: await db.prepare('SELECT * FROM ventas WHERE id = ?').get(ventaId),
     credito: await getCredito(credito.id),
-    cuotas: cuotasCreadas,
+    cuotas: saldoFavorAplicado?await listCuotasPorCredito(credito.id):cuotasCreadas,
     advertencias,
   };
   if(input.solicitud_id)await db.prepare('INSERT INTO venta_solicitudes(negocio_id,usuario_id,solicitud_id,huella,respuesta) VALUES(?,?,?,?,?::jsonb)').run(negocio_id,input.usuario_id,input.solicitud_id,huella(input),JSON.stringify(respuesta));
