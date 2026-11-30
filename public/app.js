@@ -37,7 +37,7 @@ function aplicarPermisosUI(root) {
   root.querySelectorAll('a[href="#/tienda"]').forEach(a=>a.hidden=!admin&&!puede('tienda.editar')&&!puede('tienda.pedidos'));
   root.querySelectorAll('a[href="#/tiendanube"]').forEach(a=>a.hidden=!admin);
   root.querySelectorAll('a[href="#/tiendanube/pedidos"]').forEach(a=>a.hidden=!admin&&(!puede('tienda.pedidos')||!puede('ventas.crear')));
-  const actions={'registrar-pago':'pagos.registrar','editar-cliente':'clientes.editar','editar-seguimiento':'clientes.editar','crear-cliente-inline':'clientes.editar','nueva-venta':'ventas.crear','ir-cobrar':'cobranzas.ver','anular-comprobante':'comprobantes.anular','corregir-financiacion':'cuotas.editar'};
+  const actions={'registrar-pago':'pagos.registrar','pago-general':'pagos.registrar','editar-cliente':'clientes.editar','editar-seguimiento':'clientes.editar','crear-cliente-inline':'clientes.editar','nueva-venta':'ventas.crear','ir-cobrar':'cobranzas.ver','anular-comprobante':'comprobantes.anular','corregir-financiacion':'cuotas.editar'};
   root.querySelectorAll('[data-action]').forEach(el=>{const action=el.dataset.action;if(actions[action])el.hidden=!puede(actions[action],el.dataset.negocio||state.negocioActual);if(['abrir-crear-negocio','crear-producto'].includes(action))el.hidden=!admin;});
 }
 const TOKEN_KEY = 'zilky_token';
@@ -633,6 +633,7 @@ async function viewClienteDetail(view, id) {
   const filtro = state.negocioActual ? `?negocio_id=${state.negocioActual}` : '';
   const c = await api(`/clientes/${id}${filtro}`);
   if (!view.isConnected) return;
+  state.fichaCliente = c;
   const riesgoClass = { bajo: 'riesgo-bajo', medio: 'riesgo-medio', alto: 'riesgo-alto', critico: 'riesgo-critico' }[c.riesgo?.nivel] || 'riesgo-bajo';
   const h = c.historial;
   const cabecera = `
@@ -657,6 +658,7 @@ async function viewClienteDetail(view, id) {
       <div class="lbl">Deuda ${esc(state.negocioActual ? 'en ' + negocioNombre(state.negocioActual) : 'en los negocios autorizados')}</div>
       <div class="amt">${esc(formatARS(c.deudaTotalCentavos))}</div>
       ${deudaDesgloseHtml(c)}
+      ${pagoGeneralBotonHtml(c)}
       <div class="meta">
         ${vencimientosClienteHtml(c)}
         &nbsp;·&nbsp; <span class="badge badge-${esc(riesgoClass)}">Riesgo ${esc(c.riesgo?.nivel || 'bajo')}</span>
@@ -1145,6 +1147,82 @@ async function abrirEditarSeguimiento(clienteId) {
   });
 }
 
+// ---------------- Pago general (desde la deuda total) ----------------
+// Compras con deuda de un negocio, de la más vieja a la más nueva (mismo orden que el servidor).
+function comprasConDeuda(c, negocioId) {
+  return (c?.creditos || [])
+    .filter(cr => cr.negocio_id === negocioId && !['anulada','devuelta'].includes(cr.venta_estado))
+    .map(cr => { const r = resumenCompra(cr); return { cr, pendiente: r.capital + r.mora }; })
+    .filter(x => x.pendiente > 0)
+    .sort((a, b) => String(a.cr.fecha_inicio).localeCompare(String(b.cr.fecha_inicio)) || String(a.cr.created_at || '').localeCompare(String(b.cr.created_at || '')) || String(a.cr.id).localeCompare(String(b.cr.id)));
+}
+function pagoGeneralBotonHtml(c) {
+  const negocios = [...new Set((c.creditos || []).filter(cr => comprasConDeuda(c, cr.negocio_id).some(x => x.cr.id === cr.id)).map(cr => cr.negocio_id))];
+  const negocioId = state.negocioActual && negocios.includes(state.negocioActual) ? state.negocioActual : negocios.length === 1 ? negocios[0] : null;
+  if (!negocios.length) return '';
+  if (!negocioId) return '<p class="field-hint">Para registrar un pago sobre la deuda total, elegí arriba el negocio.</p>';
+  return `<button class="btn btn-primary btn-block" style="margin-top:12px" data-action="pago-general" data-id="${esc(c.id)}" data-negocio="${esc(negocioId)}">${iconCobrar()}Registrar pago</button>
+    <p class="field-hint" style="margin-top:6px">Se descuenta de la compra más vieja a la más nueva.</p>`;
+}
+function repartoPagoGeneral(compras, monto) {
+  const reparto = [];let resto = monto;
+  for (const x of compras) { if (resto <= 0) break; const parte = Math.min(resto, x.pendiente); reparto.push({ ...x, parte }); resto -= parte; }
+  return { reparto, sobrante: Math.max(0, resto) };
+}
+function abrirPagoGeneral(clienteId, negocioId) {
+  const c = state.fichaCliente;
+  if (!c || c.id !== clienteId) return toast('Actualizá la ficha del cliente', true);
+  const compras = comprasConDeuda(c, negocioId);
+  if (!compras.length) return toast('Este cliente no tiene deuda pendiente en este negocio', true);
+  const total = compras.reduce((s, x) => s + x.pendiente, 0);
+  openSheet(`
+    <div class="sheet-handle"></div>
+    <div class="sheet-title">Registrar pago · deuda total</div>
+    <div class="sheet-sub">${esc(negocioNombre(negocioId))} · Debe ${esc(formatARS(total))} en ${esc(compras.length)} compra${compras.length === 1 ? '' : 's'}. El dinero se descuenta de la compra más vieja a la más nueva y cada compra queda con su propio pago y comprobante.</div>
+    <div class="field"><label>Monto entregado</label><input type="number" inputmode="decimal" id="pgMonto" placeholder="0" autofocus /></div>
+    <div id="pgReparto" class="card" style="margin:0 0 12px"></div>
+    <div class="field-row">
+      <div class="field"><label>Medio de pago</label><select id="pgMedio"><option value="efectivo">Efectivo</option><option value="transferencia">Transferencia</option><option value="tarjeta">Tarjeta</option><option value="mercado_pago">Mercado Pago</option><option value="otro">Otro</option></select></div>
+      <div class="field"><label>Fecha real del pago</label><input type="date" id="pgFecha" value="${esc(todayISO())}" /></div>
+    </div>
+    <div class="field"><label>Nota (opcional)</label><input type="text" id="pgNota" maxlength="500" placeholder="Ej: entregó en efectivo en el local" /></div>
+    <div class="sheet-actions">
+      <button class="btn btn-secondary" data-action="cerrar-sheet">Cancelar</button>
+      <button class="btn btn-primary" id="pgConfirmar">Confirmar</button>
+    </div>`);
+  const sheet = document.getElementById('activeSheet');
+  const pintar = () => {
+    const monto = toCentavos(sheet.querySelector('#pgMonto').value);
+    const box = sheet.querySelector('#pgReparto');
+    if (!monto || monto <= 0) { setHTML(box, `${compras.map(x => `<div class="cuota-row"><div class="cn">${esc(tituloCompra(x.cr))}<div class="field-hint">Compra del ${esc(fmtFecha(x.cr.fecha_inicio))}</div></div><div class="amt">${esc(formatARS(x.pendiente))}</div></div>`).join('')}`); return; }
+    const { reparto, sobrante } = repartoPagoGeneral(compras, monto);
+    setHTML(box, `<div class="field-hint" style="margin-bottom:6px">Así se va a descontar:</div>${reparto.map(x => `<div class="cuota-row"><div class="cn">${esc(tituloCompra(x.cr))}<div class="field-hint">Compra del ${esc(fmtFecha(x.cr.fecha_inicio))} · debe ${esc(formatARS(x.pendiente))}${x.parte >= x.pendiente ? ' · queda saldada' : ` · queda debiendo ${esc(formatARS(x.pendiente - x.parte))}`}</div></div><div class="amt">−${esc(formatARS(x.parte))}</div></div>`).join('')}
+      ${sobrante > 0 ? `<p class="field-hint">Sobran ${esc(formatARS(sobrante))}: quedan como saldo a favor del cliente.</p>` : ''}
+      <p class="field-hint">Si el pago tiene fecha anterior a hoy, la mora se recalcula a esa fecha.</p>`);
+  };
+  sheet.querySelector('#pgMonto').addEventListener('input', pintar);pintar();
+  sheet.querySelector('#pgConfirmar').addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    if (button.disabled) return;
+    const monto = toCentavos(sheet.querySelector('#pgMonto').value);
+    if (!monto || monto <= 0) return toast('Ingresá un monto válido', true);
+    const fecha = sheet.querySelector('#pgFecha').value || todayISO();
+    button.disabled = true;
+    try {
+      const r = await api('/pagos/cliente', { method: 'POST', body: JSON.stringify({
+        cliente_id: clienteId, negocio_id: negocioId, monto_centavos: monto,
+        medio_pago: sheet.querySelector('#pgMedio').value,
+        fecha_hora: `${fecha}T${fechaHoraPagoAR(new Date().toISOString()).hora}-03:00`,
+        nota: sheet.querySelector('#pgNota').value.trim() || null,
+      }) });
+      closeSheet();
+      const n = (r.reparto || []).length;
+      toast(`Pago registrado ✓ Aplicado en ${n} compra${n === 1 ? '' : 's'}${r.saldo_a_favor_centavos > 0 ? ` · Saldo a favor ${formatARS(r.saldo_a_favor_centavos)}` : ''}`);
+      render();
+    } catch (err) { button.disabled = false; toast(err.message, true); }
+  });
+}
+
 // ---------------- Sheet: registrar pago ----------------
 async function abrirRegistrarPago(creditoId, montoSugerido = null) {
   openSheet(`
@@ -1369,7 +1447,7 @@ async function viewVentaNueva(view, clientePreId) {
         <button type="button" class="btn btn-primary" id="vAgregar">Agregar</button>
       </div>
       <div id="vCarrito" class="sale-cart" aria-live="polite"></div>
-      ${ventaManual?`<details class="sale-manual"><summary>Agregar producto sin catálogo</summary><div class="field-row"><div class="field"><label for="vManualNombre">Descripción</label><input id="vManualNombre" maxlength="500" placeholder="Qué vendiste"></div><div class="field"><label for="vManualPrecio">Precio por unidad ($)</label><input id="vManualPrecio" type="number" min="0.01" step="0.01"></div></div><button type="button" id="vManualAgregar" class="btn btn-secondary">Agregar venta manual</button></details>`:''}
+      ${ventaManual?`<details class="sale-manual"><summary>Agregar producto sin catálogo</summary><div class="field"><label for="vManualNombre">Descripción</label><input id="vManualNombre" maxlength="500" placeholder="Qué vendiste (ej: remera, jean)"></div><div class="field-hint">El precio va en el Monto total. Lo que escribas queda guardado en la compra del cliente.</div><button type="button" id="vManualAgregar" class="btn btn-secondary">Agregar</button></details>`:''}
       <div class="field"><label for="vCanal">Tipo de venta</label><select id="vCanal"><option value="minorista">Minorista</option><option value="mayorista">Mayorista</option></select></div>
       <div class="field-row">
         <div class="field"><label>Monto total</label><input type="number" id="vMontoTotal" placeholder="0" /></div>
@@ -1402,7 +1480,7 @@ async function viewVentaNueva(view, clientePreId) {
     if(old)old.cantidad+=qty;else form.venta.items.push({producto_id:p.id,descripcion:p.nombre,cantidad:qty,precio_unitario_centavos:precio,foto_url:p.foto_url,combo:p.combo});paint();
   };
   view.querySelector('#vCatalogoBuscar').oninput=e=>{const q=e.target.value.toLocaleLowerCase();const select=view.querySelector('#vProducto');setHTML(select,'<option value="">Elegir producto</option>'+productos.filter(p=>[p.nombre,p.categoria,p.variante].join(' ').toLocaleLowerCase().includes(q)).map(p=>`<option value="${esc(p.id)}">${esc(p.nombre)}${p.combo?' · Combo':''}</option>`).join(''));};
-  if(ventaManual)view.querySelector('#vManualAgregar').onclick=()=>{const nombre=view.querySelector('#vManualNombre').value.trim(),precio=toCentavos(view.querySelector('#vManualPrecio').value);if(!nombre||precio<=0)return toast('Ingresá descripción y precio',true);form.venta.items.push({descripcion:nombre,cantidad:1,precio_unitario_centavos:precio});view.querySelector('#vManualNombre').value='';view.querySelector('#vManualPrecio').value='';paint();};
+  if(ventaManual){const agregarManual=()=>{const input=view.querySelector('#vManualNombre'),nombre=input.value.trim();if(!nombre)return toast('Escribí qué vendiste',true);form.venta.items.push({descripcion:nombre,cantidad:1,manual:true});input.value='';paint();};view.querySelector('#vManualAgregar').onclick=agregarManual;view.querySelector('#vManualNombre').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();agregarManual();}};}
   view.querySelector('#vCarrito').oninput=e=>{const i=Number(e.target.dataset.qty);if(!Number.isInteger(i)||!form.venta.items[i])return;const qty=Number(e.target.value);if(!Number.isInteger(qty)||qty<1)return;form.venta.items[i].cantidad=qty;const amount=e.target.closest('.sale-line').querySelector(':scope > strong');if(amount)amount.textContent=formatARS(qty*form.venta.items[i].precio_unitario_centavos);actualizarTotalVenta(form);};
   view.querySelector('#vCarrito').onclick=e=>{const b=e.target.closest('[data-remove]');if(!b)return;form.venta.items.splice(Number(b.dataset.remove),1);if(!form.venta.items.length)form.querySelector('#vMontoTotal').value='';paint();};
   const pending=leerVentaPendiente(storageKey);
@@ -1465,11 +1543,22 @@ function renderCamposModalidad(modalidad) {
 }
 
 function pintarCarritoVenta(form){
- const items=form.venta.items;setHTML(form.querySelector('#vCarrito'),items.map((x,i)=>`<div class="sale-line">${x.foto_url?`<img src="${esc(x.foto_url)}" alt="" class="sale-photo">`:''}<div class="sale-line-name"><strong>${esc(x.descripcion)}</strong><small>${esc(formatARS(x.precio_unitario_centavos))} por unidad${x.combo?' · Combo':''}</small></div><input type="number" data-qty="${i}" value="${x.cantidad}" min="1" step="1" aria-label="Cantidad de ${esc(x.descripcion)}"><strong>${esc(formatARS(x.cantidad*x.precio_unitario_centavos))}</strong><button type="button" class="btn btn-ghost" data-remove="${i}" aria-label="Quitar ${esc(x.descripcion)}">×</button></div>`).join('')||'<p class="sale-empty">Agregá los productos de esta venta.</p>');actualizarTotalVenta(form);
+ const items=form.venta.items;setHTML(form.querySelector('#vCarrito'),items.map((x,i)=>x.manual?`<div class="sale-line"><div class="sale-line-name"><strong>${esc(x.descripcion)}</strong><small>Sin catálogo · el precio va en el Monto total</small></div><button type="button" class="btn btn-ghost" data-remove="${i}" aria-label="Quitar ${esc(x.descripcion)}">×</button></div>`:`<div class="sale-line">${x.foto_url?`<img src="${esc(x.foto_url)}" alt="" class="sale-photo">`:''}<div class="sale-line-name"><strong>${esc(x.descripcion)}</strong><small>${esc(formatARS(x.precio_unitario_centavos))} por unidad${x.combo?' · Combo':''}</small></div><input type="number" data-qty="${i}" value="${x.cantidad}" min="1" step="1" aria-label="Cantidad de ${esc(x.descripcion)}"><strong>${esc(formatARS(x.cantidad*x.precio_unitario_centavos))}</strong><button type="button" class="btn btn-ghost" data-remove="${i}" aria-label="Quitar ${esc(x.descripcion)}">×</button></div>`).join('')||'<p class="sale-empty">Agregá los productos de esta venta.</p>');actualizarTotalVenta(form);
 }
 function actualizarTotalVenta(form){
  const input=form.querySelector('#vMontoTotal'),items=form.venta.items;
- input.readOnly=!!items.length||!form.venta.ventaManual;if(items.length)input.value=items.reduce((s,x)=>s+x.cantidad*x.precio_unitario_centavos,0)/100;
+ const conManual=items.some(x=>x.manual),catalogo=items.filter(x=>!x.manual).reduce((s,x)=>s+x.cantidad*x.precio_unitario_centavos,0);
+ input.readOnly=(!!items.length&&!conManual)||!form.venta.ventaManual;if(items.length&&!conManual)input.value=catalogo/100;
+}
+// Los productos sin catálogo no llevan precio propio: se quedan con la parte del Monto total
+// que no cubren los productos del catálogo (así el total coincide y la descripción se guarda).
+function itemsParaEnviar(items,montoTotal){
+ const catalogo=items.filter(x=>!x.manual),manuales=items.filter(x=>x.manual);
+ const sumaCatalogo=catalogo.reduce((s,x)=>s+x.cantidad*x.precio_unitario_centavos,0);
+ const limpio=({producto_id,descripcion,cantidad,precio_unitario_centavos})=>({producto_id,descripcion,cantidad,precio_unitario_centavos});
+ if(!manuales.length)return items.map(limpio);
+ const resto=montoTotal-sumaCatalogo;if(resto<0)return null;
+ return [...catalogo.map(limpio),...manuales.map((x,i)=>({descripcion:x.descripcion,cantidad:1,precio_unitario_centavos:i===0?resto:0}))];
 }
 function leerVentaPendiente(key){try{return JSON.parse(sessionStorage.getItem(key)||'null');}catch{return null;}}
 async function enviarVentaPendiente(form,body,button){
@@ -1494,11 +1583,15 @@ async function submitVenta(){
  const fecha=document.getElementById('vFechaCompra').value;
  if(!fecha)return toast('Elegí la fecha de compra',true);
  if(!cliente_id&&seleccion!=='contado')return toast('Elegí un cliente de la lista',true);
+ const manualPendiente=document.getElementById('vManualNombre')?.value.trim();
+ if(manualPendiente&&form.venta.ventaManual){form.venta.items.push({descripcion:manualPendiente,cantidad:1,manual:true});document.getElementById('vManualNombre').value='';pintarCarritoVenta(form);}
  const monto_total_centavos=toCentavos(document.getElementById('vMontoTotal').value);
  if(monto_total_centavos<=0)return toast('Ingresá el monto total',true);
+ const itemsVenta=itemsParaEnviar(form.venta.items,monto_total_centavos);
+ if(!itemsVenta)return toast('El monto total no puede ser menor que los productos del catálogo',true);
  const entrega_inicial_centavos=seleccion==='contado'?monto_total_centavos:toCentavos(document.getElementById('vEntrega').value);
  if(entrega_inicial_centavos>monto_total_centavos)return toast('La entrega supera el total',true);
- const body={negocio_id,cliente_id,fecha,modalidad:seleccion==='contado'?'unico':seleccion,canal:document.getElementById('vCanal').value,monto_total_centavos,entrega_inicial_centavos,medio_pago_entrega:document.getElementById('vMedioEntrega').value,comision_usuario_id:document.getElementById('vVendedor')?.value||undefined,items:form.venta.items.map(({producto_id,descripcion,cantidad,precio_unitario_centavos})=>({producto_id,descripcion,cantidad,precio_unitario_centavos})),plan:{},solicitud_id:crypto.randomUUID()};
+ const body={negocio_id,cliente_id,fecha,modalidad:seleccion==='contado'?'unico':seleccion,canal:document.getElementById('vCanal').value,monto_total_centavos,entrega_inicial_centavos,medio_pago_entrega:document.getElementById('vMedioEntrega').value,comision_usuario_id:document.getElementById('vVendedor')?.value||undefined,items:itemsVenta,plan:{},solicitud_id:crypto.randomUUID()};
  if(seleccion==='cuotas')body.plan={cantidad_cuotas:Number(document.getElementById('vCantCuotas').value),valor_cuota_centavos:toCentavos(document.getElementById('vValorCuota').value),fecha_primera_cuota:document.getElementById('vFechaPrimera').value,intervalo_dias:30};
  else if(seleccion!=='contado'&&document.getElementById('vFechaLimite').value)body.plan.fecha_limite=document.getElementById('vFechaLimite').value;
  sessionStorage.setItem(form.venta.storageKey,JSON.stringify(body));return enviarVentaPendiente(form,body,button);
@@ -1853,6 +1946,7 @@ document.addEventListener('click', async (e) => {
   else if (action === 'abrir-crear-negocio') abrirCrearNegocio();
   else if (action === 'cerrar-sheet') closeSheet();
   else if (action === 'registrar-pago') abrirRegistrarPago(credito, monto ? Number(monto) : null);
+  else if (action === 'pago-general') abrirPagoGeneral(id, el.dataset.negocio);
   else if (action === 'ver-cliente-negocio') { setNegocio(id || null); const parts = parseHash(); if (parts[1]) render(); }
   else if (action === 'editar-seguimiento') abrirEditarSeguimiento(id);
   else if (action === 'corregir-financiacion') abrirCorreccionFinanciacion(credito,el.dataset.negocio,el.dataset.cuota);
