@@ -658,6 +658,7 @@ async function viewClienteDetail(view, id) {
       <div class="lbl">Deuda ${esc(state.negocioActual ? 'en ' + negocioNombre(state.negocioActual) : 'en los negocios autorizados')}</div>
       <div class="amt">${esc(formatARS(c.deudaTotalCentavos))}</div>
       ${deudaDesgloseHtml(c)}
+      ${saldoFavorHtml(c)}
       ${pagoGeneralBotonHtml(c)}
       <div class="meta">
         ${vencimientosClienteHtml(c)}
@@ -708,13 +709,15 @@ function deudaDesgloseHtml(c) {
     ${exigible !== null ? `<div class="${esc(exigible > 0 ? 'dato-alerta' : '')}"><span>Vencido a cobrar</span><strong>${esc(formatARS(exigible))}</strong></div>` : `<div><span>Compras con deuda</span><strong>${esc(compras)}</strong></div>`}
   </div>`;
 }
+const MEDIO_LABEL={efectivo:'Efectivo',transferencia:'Transferencia',tarjeta:'Tarjeta',mercado_pago:'Mercado Pago',otro:'Otro',saldo_a_favor:'Saldo a favor descontado',no_especificado:'Sin especificar'};
+const medioPago=m=>MEDIO_LABEL[m]||m||'';
 function etiquetaPago(tipo) { return tipo==='entrega_inicial'?'Entrega inicial':tipo==='pedido_web'?'Cobro de pedido web':'Pago de cuota'; }
 function pagoHistorialHtml(p) {
   const momento=fechaHoraPagoAR(p.fecha_hora);
   const desglose=Number.isSafeInteger(p.capital_aplicado_centavos)&&Number.isSafeInteger(p.mora_aplicada_centavos);
   return `<div class="hist-row" style="display:block">
     <div style="display:flex;justify-content:space-between;align-items:start;gap:12px;flex-wrap:wrap">
-      <div style="min-width:0;flex:1 1 150px"><div class="hd">${esc(etiquetaPago(p.tipo))} · ${esc(p.medio_pago)}${p.anulado?' · <span style="color:var(--danger)">ANULADO</span>':''}</div>
+      <div style="min-width:0;flex:1 1 150px"><div class="hd">${esc(etiquetaPago(p.tipo))} · ${esc(medioPago(p.medio_pago))}${p.anulado?' · <span style="color:var(--danger)">ANULADO</span>':''}</div>
         <div class="hm">${esc(fmtFecha(momento.fecha))} ${esc(momento.hora.slice(0,5))}</div></div>
       <div class="amt" style="white-space:nowrap;${esc(p.anulado?'color:var(--text-faint);text-decoration:line-through':'')}">+${esc(formatARS(p.monto_centavos))}</div>
     </div>
@@ -985,7 +988,7 @@ function compraPagoHtml(p) {
   const momento = fechaHoraPagoAR(p.fecha_hora);
   const desglose = !['entrega_inicial','pedido_web'].includes(p.tipo) && Number.isSafeInteger(p.capital_aplicado_centavos) && Number.isSafeInteger(p.mora_aplicada_centavos);
   return `<div class="compra-pago${p.anulado ? ' compra-pago-anulado' : ''}">
-    <div class="compra-pago-top"><div><div class="compra-pago-tipo">${esc(etiquetaPago(p.tipo))} · ${esc(p.medio_pago || '')}${p.anulado ? ' · <span class="dato-mal">ANULADO</span>' : ''}</div>
+    <div class="compra-pago-top"><div><div class="compra-pago-tipo">${esc(etiquetaPago(p.tipo))} · ${esc(medioPago(p.medio_pago))}${p.anulado ? ' · <span class="dato-mal">ANULADO</span>' : ''}</div>
       <div class="field-hint">${esc(fmtFecha(momento.fecha))} ${esc(momento.hora.slice(0,5))}</div></div>
       <strong class="compra-pago-monto">+${esc(formatARS(p.monto_centavos))}</strong></div>
     ${desglose ? `<div class="compra-pago-desglose"><span>A capital <b>${esc(formatARS(p.capital_aplicado_centavos))}</b></span><span class="${esc(p.mora_aplicada_centavos > 0 ? 'dato-mal' : '')}">A mora <b>${esc(formatARS(p.mora_aplicada_centavos))}</b></span>${p.remanente_centavos > 0 ? `<span>A saldo a favor <b>${esc(formatARS(p.remanente_centavos))}</b></span>` : ''}</div>` : ''}
@@ -1156,6 +1159,11 @@ function comprasConDeuda(c, negocioId) {
     .filter(x => x.pendiente > 0)
     .sort((a, b) => String(a.cr.fecha_inicio).localeCompare(String(b.cr.fecha_inicio)) || String(a.cr.created_at || '').localeCompare(String(b.cr.created_at || '')) || String(a.cr.id).localeCompare(String(b.cr.id)));
 }
+function saldoFavorHtml(c) {
+  const filas = Object.entries(c.saldosFavor || {}).filter(([, v]) => Number(v) > 0);
+  if (!filas.length) return '';
+  return `<div class="field-hint" style="margin-top:10px;color:var(--success,inherit)">${filas.map(([n, v]) => `Saldo a favor${Object.keys(c.saldosFavor).length > 1 ? ` en ${esc(negocioNombre(n))}` : ''}: <strong>${esc(formatARS(Number(v)))}</strong>`).join(' · ')} · se descuenta solo en la próxima compra.</div>`;
+}
 function pagoGeneralBotonHtml(c) {
   const negocios = [...new Set((c.creditos || []).filter(cr => comprasConDeuda(c, cr.negocio_id).some(x => x.cr.id === cr.id)).map(cr => cr.negocio_id))];
   const negocioId = state.negocioActual && negocios.includes(state.negocioActual) ? state.negocioActual : negocios.length === 1 ? negocios[0] : null;
@@ -1197,7 +1205,7 @@ function abrirPagoGeneral(clienteId, negocioId) {
     if (!monto || monto <= 0) { setHTML(box, `${compras.map(x => `<div class="cuota-row"><div class="cn">${esc(tituloCompra(x.cr))}<div class="field-hint">Compra del ${esc(fmtFecha(x.cr.fecha_inicio))}</div></div><div class="amt">${esc(formatARS(x.pendiente))}</div></div>`).join('')}`); return; }
     const { reparto, sobrante } = repartoPagoGeneral(compras, monto);
     setHTML(box, `<div class="field-hint" style="margin-bottom:6px">Así se va a descontar:</div>${reparto.map(x => `<div class="cuota-row"><div class="cn">${esc(tituloCompra(x.cr))}<div class="field-hint">Compra del ${esc(fmtFecha(x.cr.fecha_inicio))} · debe ${esc(formatARS(x.pendiente))}${x.parte >= x.pendiente ? ' · queda saldada' : ` · queda debiendo ${esc(formatARS(x.pendiente - x.parte))}`}</div></div><div class="amt">−${esc(formatARS(x.parte))}</div></div>`).join('')}
-      ${sobrante > 0 ? `<p class="field-hint">Sobran ${esc(formatARS(sobrante))}: quedan como saldo a favor del cliente.</p>` : ''}
+      ${sobrante > 0 ? `<p class="field-hint">Sobran ${esc(formatARS(sobrante))}: quedan como saldo a favor y se descuentan solos en la próxima compra.</p>` : ''}
       <p class="field-hint">Si el pago tiene fecha anterior a hoy, la mora se recalcula a esa fecha.</p>`);
   };
   sheet.querySelector('#pgMonto').addEventListener('input', pintar);pintar();
@@ -2201,7 +2209,7 @@ async function abrirCorreccionFechaPago(pagoId,negocioId) {
     const puedeRecalcular=!esEntrega&&v.recalculo_disponible===true;
     const avisos=items=>(items||[]).map(a=>`<p class="field-hint">${esc(a)}</p>`).join('');
     setHTML(sheet,`<div class="sheet-title">Corregir fecha del pago</div>
-      <p><strong>${esc(esEntrega?'Entrega inicial':'Pago de cuota')} · ${esc(formatARS(p.monto_centavos))}</strong><br>${esc(negocioNombre(negocioId))} · ${esc(p.medio_pago)}<br>Fecha registrada: ${esc(fmtFecha(momento.fecha))} ${esc(momento.hora.slice(0,5))}</p>
+      <p><strong>${esc(esEntrega?'Entrega inicial':'Pago de cuota')} · ${esc(formatARS(p.monto_centavos))}</strong><br>${esc(negocioNombre(negocioId))} · ${esc(medioPago(p.medio_pago))}<br>Fecha registrada: ${esc(fmtFecha(momento.fecha))} ${esc(momento.hora.slice(0,5))}</p>
       <p>Indicá cuándo el cliente entregó el dinero. La corrección queda en el historial con su motivo y responsable. No registra un nuevo cobro.</p>
       <div class="field-row"><div class="field"><label for="pagoCorFecha">Fecha real del pago</label><input id="pagoCorFecha" type="date" min="${esc(v.credito?.fecha_inicio||'')}" max="${esc(todayISO())}" value="${esc(momento.fecha)}" required></div>
         <div class="field"><label for="pagoCorHora">Hora del pago (Argentina)</label><input id="pagoCorHora" type="time" step="1" value="${esc(momento.hora)}" required></div></div>

@@ -9,7 +9,7 @@ import { distribuirPago, estadoCuota, calcularMora } from '../lib/mora.js';
 import { getCredito, actualizarEstadoCredito } from '../repositories/creditos.js';
 import { listCuotasPorCredito, actualizarCuota } from '../repositories/cuotas.js';
 import { getNegocio } from '../repositories/negocios.js';
-import { crearPago, crearAplicacion, sumarSaldoFavor } from '../repositories/pagos.js';
+import { crearPago, crearAplicacion, sumarSaldoFavor, getSaldoFavor } from '../repositories/pagos.js';
 import { crearComprobante } from '../repositories/comprobantes.js';
 import { normalizarFechaPago } from '../lib/replayPagos.js';
 import { reconstruirCreditoSiHistorico } from './fechaPagoService.js';
@@ -151,6 +151,30 @@ export async function registrarPagoCliente(input) {
       resultados.push({ credito_id: parte.credito_id, monto_centavos: parte.monto_centavos, pago: r.pago, comprobante: r.comprobante, remanente: r.remanente || 0 });
     }
     return { reparto: resultados, monto_centavos, saldo_a_favor_centavos: resultados.reduce((s, r) => s + (r.remanente || 0), 0) };
+  });
+}
+
+// Descuenta el saldo a favor del cliente (en ese negocio) de una compra con deuda.
+// Queda como un pago de la compra con medio "saldo_a_favor": se ve en la compra y en su
+// comprobante, no entra a caja y no se cuenta como cobrado (ese dinero ya se cobró antes).
+export const MEDIO_SALDO_FAVOR = 'saldo_a_favor';
+export async function aplicarSaldoFavorACredito({ credito_id, fecha_hora = nowAR(), usuario_id = null }) {
+  return db.transaction(async () => {
+    const credito = await getCredito(credito_id);
+    if (!credito) throw badRequest('Crédito no encontrado');
+    await db.lockClienteNegocio(credito.cliente_id, credito.negocio_id);
+    const saldo = await getSaldoFavor(credito.cliente_id, credito.negocio_id);
+    if (!(saldo > 0)) return null;
+    const negocio = await getNegocio(credito.negocio_id);
+    const fecha = normalizarFechaPago(fecha_hora).slice(0, 10);
+    const cuotas = await listCuotasPorCredito(credito_id);
+    const deuda = cuotas.filter((c) => !c.estado_manual)
+      .reduce((s, c) => s + Math.max(0, c.saldo_pendiente_centavos || 0) + Math.max(0, calcularMora(c, negocio, fecha).pendiente || 0), 0);
+    const monto = Math.min(saldo, deuda);
+    if (monto <= 0) return null;
+    await sumarSaldoFavor(credito.cliente_id, credito.negocio_id, -monto);
+    const r = await registrarPago({ credito_id, monto_centavos: monto, fecha_hora, medio_pago: MEDIO_SALDO_FAVOR, nota: 'Saldo a favor descontado automáticamente', usuario_id });
+    return { monto_centavos: monto, pago: r.pago, comprobante: r.comprobante, saldo_restante_centavos: saldo - monto + (r.remanente || 0) };
   });
 }
 

@@ -55,6 +55,8 @@ export async function anularComprobante(comprobanteId, { motivo, usuarioId }) {
   if (remanenteOriginal > 0) {
     await sumarSaldoFavor(pago.cliente_id, pago.negocio_id, -remanenteOriginal);
   }
+  // Si el pago era saldo a favor descontado, ese saldo vuelve a quedar disponible.
+  if (pago.medio_pago === 'saldo_a_favor') await sumarSaldoFavor(pago.cliente_id, pago.negocio_id, pago.monto_centavos);
 
   await anularPago(pago.id, motivo, usuarioId);
   const fecha = nowAR();

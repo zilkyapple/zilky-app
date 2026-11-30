@@ -105,8 +105,9 @@ function analizar(s) {
     return { id: p.id, nombre: p.nombre || 'Producto no disponible', cantidad_reponer: reponer, cantidad_descontada: descontada, stock_actual: p.stock ?? null, stock_despues: stockDespues };
   });
   if (!productos.length) advertencias.push('Esta venta no tiene movimientos de stock que reponer.');
-  let remanente = 0;
+  let remanente = 0, saldoUsado = 0;
   for (const p of activos) {
+    if (p.medio_pago === 'saldo_a_favor') saldoUsado = suma([saldoUsado, p.monto_centavos]);
     if (!['cuota', 'entrega_inicial'].includes(p.tipo || 'cuota') || p.negocio_id !== s.venta.negocio_id || p.cliente_id !== s.venta.cliente_id || !Number.isSafeInteger(p.monto_centavos) || p.monto_centavos <= 0) bloquear('Los pagos de esta venta requieren conciliación.');
     const apps = s.aplicaciones.filter(a => a.pago_id === p.id);
     if (apps.some(a => !s.cuotas.some(q => q.id === a.cuota_id) || a.capital_centavos < 0 || a.interes_mora_centavos < 0)) bloquear('Hay aplicaciones de pagos ajenas al crédito o con importes inválidos.');
@@ -126,12 +127,13 @@ function analizar(s) {
     if (q.saldo_pendiente_centavos !== q.monto_centavos - capital || (q.mora_pagada_centavos || 0) !== mora) bloquear('Los saldos de las cuotas no coinciden con los pagos. Requiere conciliación antes de eliminar la venta.');
   }
   if (suma(activos.filter(p => p.tipo === 'entrega_inicial').map(p => p.monto_centavos)) !== s.credito.entrega_inicial_centavos) bloquear('La entrega inicial no coincide con sus pagos vigentes. Requiere conciliación.');
-  if (remanente > s.saldo_favor_centavos) bloquear('El saldo a favor generado por esta venta ya fue utilizado. Requiere conciliación antes de eliminarla.');
+  if (remanente - saldoUsado > s.saldo_favor_centavos) bloquear('El saldo a favor generado por esta venta ya fue utilizado. Requiere conciliación antes de eliminarla.');
   if (activos.length) advertencias.push('Se anularán los pagos y comprobantes de esta venta porque confirmás que se cargaron por error. Esta acción no registra una devolución de dinero.');
   if (s.caja.asientos.some(a => activos.some(p => p.id === a.pago_id) && a.tipo === 'cobro')) advertencias.push('Los cierres de caja se conservarán. Se dejará un aviso de corrección documental para revisar si hubo un movimiento real de dinero.');
-  if (remanente) advertencias.push('Se retirará únicamente el saldo a favor generado por los pagos erróneos de esta venta.');
+  if (remanente - saldoUsado > 0) advertencias.push('Se retirará únicamente el saldo a favor generado por los pagos erróneos de esta venta.');
   if (s.comisiones.acuerdo) advertencias.push('La comisión se revertirá con nuevos ajustes. Los cierres y pagos ya liquidados se conservarán.');
-  return { activos, remanente, productos, advertencias, motivo };
+  if (saldoUsado) advertencias.push('El saldo a favor que se había descontado en esta venta vuelve a quedar disponible para el cliente.');
+  return { activos, remanente: remanente - saldoUsado, productos, advertencias, motivo };
 }
 
 export async function vistaVentaError(n, v) {

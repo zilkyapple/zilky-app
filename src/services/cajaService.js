@@ -86,6 +86,8 @@ export async function cerrarCaja(sid,input,actor){return db.transaction(async()=
 // Called inside the payment transaction. No config means no cash module effects.
 // Pending entries stay visible when no matching period is open; future openings do not silently absorb them.
 export async function capturarPagoCaja(pago,actor,tipo='cobro'){
+ // Usar saldo a favor no mueve dinero: el efectivo ya entró con el pago que lo generó.
+ if(pago.medio_pago==='saldo_a_favor')return;
  if((await db.query("SELECT current_setting('zilky.correccion_financiacion',true) valor")).rows[0].valor==='1')return;
  await lock();
  let c;
