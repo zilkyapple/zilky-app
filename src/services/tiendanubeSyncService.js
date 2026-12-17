@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { clienteTiendanube, descifrarToken, validarIdExterno } from '../lib/tiendanube.js';
+import { clienteTiendanube, descifrarToken, validarIdExterno, ubicacionUnicaCoherente } from '../lib/tiendanube.js';
 import { resumenPedidoTiendanube } from '../lib/tiendanubeConciliacion.js';
 import { hashPedidoPrivacidad } from './tiendanubePrivacidadService.js';
 
@@ -18,9 +18,10 @@ const active=c=>!!c&&!c.pausada&&Number.isFinite(timestamp(c.sync_activada_at))&
 
 export function stockRemotoVerificado(v,link){
   if(!v||String(v.id)!==String(link.variant_id)||String(v.product_id)!==String(link.product_id))throw fail('VARIANTE_REMOTA_DISTINTA');
-  // inventory_levels only appears for stores with Multiple Locations enabled.
-  // Aggregate stock must not be written for those stores.
-  if(Object.hasOwn(v,'inventory_levels'))throw fail('MULTIPLES_UBICACIONES_NO_CONFIGURADAS');
+  // API 2025-03 returns inventory_levels for every store. Accept exactly one
+  // location that matches the aggregate; never write aggregate stock for
+  // stores with several locations.
+  if(!ubicacionUnicaCoherente(v))throw fail('MULTIPLES_UBICACIONES_NO_CONFIGURADAS');
   if(v.stock_management!==true||!finiteStock(v.stock))throw fail('STOCK_REMOTO_SIN_CONTROL');
   return v.stock;
 }

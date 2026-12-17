@@ -198,6 +198,10 @@ test('vínculo de otra tienda pausa salida antes de hacer solicitudes',async()=>
 
 test('multi-location y variante equivocada se rechazan; readiness enumera bloqueos',async()=>{
   assert.throws(()=>stockRemotoVerificado({id:30,product_id:20,stock:1,stock_management:true,inventory_levels:[]},{variant_id:'30',product_id:'20'}),/MULTIPLES/);
+  // API 2025-03 always returns inventory_levels: one matching location is fine.
+  assert.equal(stockRemotoVerificado({id:30,product_id:20,stock:4,stock_management:true,inventory_levels:[{variant_id:30,location_id:'L1',stock:4}]},{variant_id:'30',product_id:'20'}),4);
+  for(const levels of [[{location_id:'L1',stock:3}],[{location_id:'L1',stock:2},{location_id:'L2',stock:2}],[{variant_id:31,location_id:'L1',stock:4}],{}])
+    assert.throws(()=>stockRemotoVerificado({id:30,product_id:20,stock:4,stock_management:true,inventory_levels:levels},{variant_id:'30',product_id:'20'}),/MULTIPLES/);
   assert.throws(()=>stockRemotoVerificado({id:31,product_id:20,stock:1,stock_management:true},{variant_id:'30',product_id:'20'}),/DISTINTA/);
   const f=fixture({enabled:false,paused:true});f.state.con.sync_webhooks_at=null;
   const ready=await f.service.readiness('ropa');assert.equal(ready.listo,false);assert.ok(ready.bloqueos.includes('FEATURE_FLAG_APAGADA'));assert.ok(ready.bloqueos.includes('WEBHOOKS_NO_VERIFICADOS'));

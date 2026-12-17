@@ -16,7 +16,7 @@ async function server({reject}={}){
     next();
   });
   const record=method=>async(...args)=>{calls.push({method,args});if(reject)throw reject;return {modo:'solo_lectura',baseline_confirmable:false};};
-  app.use('/api/tiendanube',crearRouterBaselineTiendanube({servicio:{preview:record('preview'),revalidar:record('revalidar')}}));
+  app.use('/api/tiendanube',crearRouterBaselineTiendanube({servicio:{preview:record('preview'),revalidar:record('revalidar'),activar:record('activar')}}));
   app.get('/api/tiendanube/pedidos',(req,res)=>res.json({operativa:true}));
   const s=app.listen(0,'127.0.0.1');await new Promise(resolve=>s.once('listening',resolve));
   const base='http://127.0.0.1:'+s.address().port;
@@ -49,10 +49,23 @@ test('baseline HTTP conserva identidad autenticada, rechaza negocio ambiguo y no
     assert.equal(s.calls.length,2);
   }finally{await s.close();}
 });
-test('no existe ruta para confirmar baseline, activar motores ni modificar stocks',async()=>{
+test('no existe ruta para confirmar baseline aparte ni modificar stocks; activar exige admin',async()=>{
   const s=await server();try{
-    for(const path of ['/baseline/confirmar','/baseline/activar','/baseline/stock'])assert.equal((await s.request(path,{method:'POST',body:{negocio_id:'n1',activar:true}})).status,404);
+    for(const path of ['/baseline/confirmar','/baseline/stock'])assert.equal((await s.request(path,{method:'POST',body:{negocio_id:'n1',activar:true}})).status,404);
+    assert.equal((await s.request('/baseline/activar',{method:'POST',user:null,body:{negocio_id:'n1'}})).status,401);
+    assert.equal((await s.request('/baseline/activar',{method:'POST',user:'emp',role:'empleado',body:{negocio_id:'n1'}})).status,403);
     assert.equal(s.calls.length,0);
+    const body={negocio_id:'n1',huella:'a'.repeat(64),corte_consulta_at:'2026-11-09T18:00:00.000Z',confirmo:true};
+    assert.equal((await s.request('/baseline/activar',{method:'POST',body})).status,200);
+    assert.deepEqual(s.calls,[{method:'activar',args:['n1',body,'admin']}]);
+  }finally{await s.close();}
+});
+test('activación rechazada devuelve solo códigos de bloqueo con formato seguro',async()=>{
+  const s=await server({reject:Object.assign(Error('PRIVATE_CANARY'),{status:409,code:'ACTIVACION_CON_BLOQUEOS',bloqueos:['DIFERENCIA_STOCK','select * PRIVATE_CANARY']})});
+  try{
+    const r=await s.request('/baseline/activar',{method:'POST',body:{negocio_id:'n1'}});
+    assert.equal(r.status,409);assert.equal(r.body.code,'ACTIVACION_CON_BLOQUEOS');assert.deepEqual(r.body.bloqueos,['DIFERENCIA_STOCK']);
+    assert.doesNotMatch(JSON.stringify(r.body),/CANARY|select/);
   }finally{await s.close();}
 });
 test('baseline HTTP responde bloqueos precisos sin revelar errores SQL, proveedor, PII ni secretos',async()=>{

@@ -212,3 +212,32 @@ Referencias oficiales verificadas: [OAuth](https://tiendanube.dev/docs-api/authe
 [pedidos](https://tiendanube.github.io/api-documentation/resources/order),
 [reservas de pedidos 2025-03](https://tiendanube.dev/api/resources/2025-03/order),
 [ajustes de stock por variante](https://tiendanube.github.io/api-documentation/resources/product-variant).
+
+## Activación (desde 17/12/2026)
+
+La pantalla **Revisión inicial de inventarios** (`#/tiendanube/baseline`) ofrece
+ahora un único paso de escritura: `POST /api/tiendanube/baseline/activar` con la
+misma huella y fecha de la vista mostrada, `confirmo: true`, motores apagados y
+conexión pausada. Dentro de una sola transacción:
+
+- guarda como baseline de cada variante el stock remoto leído (debe ser igual al local);
+- fija `sync_activada_at` en la fecha de la consulta: los pedidos anteriores no se importan;
+- marca como sincronizadas las salidas encoladas al vincular (solo si su stock deseado
+  es igual al local) y como ignorados los avisos `product/updated` anteriores al corte;
+- quita la pausa. No modifica stock, precios ni cobros.
+
+Solo tolera los bloqueos de la vista que son límites conocidos de la lectura
+(corte remoto y paginación) y los dos pendientes anteriores. Cualquier diferencia
+de stock, precio, talle/color, pedido abierto, aviso de pedido o reserva impide activar.
+Es un paso único: no reemplaza una base existente.
+
+Después de activar, el motor corre recién al poner `TIENDANUBE_SYNC_ENABLED=true`
+en Render. `TIENDANUBE_ENTREGAS_ENABLED` y `TIENDANUBE_RESERVAS_ENABLED` siguen apagadas.
+
+La API 2025-03 devuelve `inventory_levels` en todas las tiendas. Se acepta una única
+ubicación cuyo stock coincida con `variant.stock`; con dos o más ubicaciones el motor
+se detiene en revisión.
+
+Riesgo aceptado por el dueño: si la última unidad se vende casi al mismo tiempo en
+ambos canales puede haber una venta doble. El motor la detecta y se pausa; cada pedido
+de Tiendanube se confirma en Zilky antes de entregar.
