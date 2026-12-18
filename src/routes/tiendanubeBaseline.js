@@ -47,6 +47,7 @@ export function crearRouterBaselineTiendanube({servicio=baselineTiendanube}={}){
       res.json(await fn(req,n));
     }catch(e){
       const code=Object.hasOwn(mensajes,e?.code)?e.code:'BASELINE_NO_VERIFICADA';
+      if(code==='BASELINE_NO_VERIFICADA')console.error('[tiendanube-baseline] error inesperado:',e?.message||e);
       const status=Number.isInteger(e?.status)&&e.status>=400&&e.status<=599?e.status:500;
       res.status(status).json({code,error:mensajes[code]||'No se pudo verificar la revisión inicial. No se modificaron los inventarios.',
         ...(Array.isArray(e?.bloqueos)?{bloqueos:e.bloqueos.filter(b=>typeof b==='string'&&/^[A-Z_]{1,80}$/.test(b))}:{})});
