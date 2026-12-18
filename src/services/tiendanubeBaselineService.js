@@ -191,6 +191,10 @@ export function crearServicioBaselineTiendanube({database,
         if(++calls>60||clock()-started>25000)throw fail('BASELINE_LIMITE_LECTURA',503);
         try{return await api('GET',path);}catch(e){
           if(e?.code==='BASELINE_LIMITE_LECTURA')throw e;
+          // Tiendanube answers 404 ("Last page is N") for a list page past the
+          // end, including page 1 of a store with no orders: that is an empty page.
+          if(e?.status===404&&/^\/(?:products|orders)\?/.test(path))return [];
+          console.error('[tiendanube-baseline] lectura fallida:',e?.status||'',String(path).split('?')[0]);
           throw fail(e?.status===401||e?.status===403?'BASELINE_ACCESO_REMOTO_REVOCADO':'BASELINE_LECTURA_REMOTA_FALLIDA',502);
         }
       };
