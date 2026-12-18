@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { clienteTiendanube, descifrarToken, validarIdExterno } from '../lib/tiendanube.js';
+import { clienteTiendanube, descifrarToken, validarIdExterno, ubicacionUnicaCoherente } from '../lib/tiendanube.js';
 import { hashPedidoPrivacidad } from './tiendanubePrivacidadService.js';
 
 const VERSION='tiendanube-baseline-lectura-v1';
@@ -105,7 +105,7 @@ export function crearServicioBaselineTiendanube({database,
     if(localStock===null)blockers.push('STOCK_LOCAL_SIN_CONTROL');
     const remoteStock=v?.stock_management===true?stock(v.stock):null;
     if(remoteStock===null)blockers.push('STOCK_REMOTO_SIN_CONTROL');
-    if(v&&Object.hasOwn(v,'inventory_levels'))blockers.push('MULTIPLES_UBICACIONES_NO_CONFIGURADAS');
+    if(v&&!ubicacionUnicaCoherente(v))blockers.push('MULTIPLES_UBICACIONES_NO_CONFIGURADAS');
     if(localStock!==null&&remoteStock!==null&&localStock!==remoteStock)blockers.push('DIFERENCIA_STOCK');
     const remote30=pesos(v?.price),promo=v?.promotional_price==null||v?.promotional_price===''?null:pesos(v.promotional_price);
     if(!local30||!localCash||local30-localCash!==DESCUENTO_CONTADO)blockers.push('PRECIOS_LOCALES_NO_CUMPLEN_REGLA');
@@ -148,7 +148,25 @@ export function crearServicioBaselineTiendanube({database,
       cancelado:raw.status==='cancelled'||!!raw.cancelled_at,items};
   }
 
-  async function recolectar(n,actor,corte){
+  // Activation tolerates only four preview blockers, each under a strict
+  // condition checked here against the same locked rows:
+  // - the remote cutoff/pagination limits are accepted as the operator's
+  //   explicit decision (the order list must still contain no open orders);
+  // - outbox rows queued by linking, when every desired stock equals the
+  //   local stock and the remote stock already matched it;
+  // - product/updated notifications received before the cutoff, which only
+  //   ask for a stock re-read that this activation just performed.
+  function bloqueosActivacion(blockers,local){
+    const stockLocal=new Map(local.links.map(l=>[l.producto_id,l.stock]));
+    const salidasCoherentes=local.outbox.every(o=>!o.envio_token&&!o.envio_put_iniciado&&['pendiente','sincronizado'].includes(o.estado)
+      &&stockLocal.has(o.producto_id)&&o.stock_deseado===stockLocal.get(o.producto_id));
+    const eventosDeProducto=local.inbox.every(e=>e.topic==='product/updated'&&['pendiente','reintento'].includes(e.sync_estado));
+    return unique(blockers.filter(code=>!(code==='CORTE_REMOTO_NO_VERIFICABLE'||code==='PAGINACION_SIN_METADATOS'
+      ||(code==='SALIDAS_PENDIENTES_O_INCIERTAS'&&salidasCoherentes)
+      ||(code==='EVENTOS_PENDIENTES_O_EN_REVISION'&&eventosDeProducto))));
+  }
+
+  async function recolectar(n,actor,corte,{activar=false,huellaEsperada=null}={}){
     flagsApagadas();const db=await obtenerDb();
     return db.transaction(async()=>{
       await autorizar(db,n,actor);
@@ -250,6 +268,28 @@ export function crearServicioBaselineTiendanube({database,
         instalacion:hash({store:con.store_id,app:con.app_id,token:con.token_cifrado,scopes:con.scopes,creada_at:iso(con.creada_at)}),
         local:{...local,pedidos:local.pedidos.map(p=>({...p,cantidades:json(p.cantidades)}))},
         remoto:{variantes:remoteProducts,pedidos:orders,redactados:redacted},tombstones,deliveries,pages,finished};
+      if(activar){
+        if(hash(snapshot)!==huellaEsperada)throw fail('BASELINE_CAMBIO_DESDE_PREVIEW');
+        const pendientes=bloqueosActivacion(blockers,local);
+        if(pendientes.length)throw Object.assign(fail('ACTIVACION_CON_BLOQUEOS'),{bloqueos:pendientes});
+        if(orders.some(o=>!o.cancelado&&o.requiere_revision))throw fail('ACTIVACION_CON_PEDIDOS_ABIERTOS');
+        const activadoAt=iso(now());
+        for(const v of variants){
+          const r=await db.prepare(`UPDATE tiendanube_variantes SET sync_baseline_at=?,sync_stock_remoto=?,sync_verificar_despues=NULL
+            WHERE producto_id=? AND negocio_id=? AND store_id=? AND variant_id=?`).run(activadoAt,v.stock_remoto,v.producto_id,n,store,v.variant_id);
+          if(Number(r?.changes)!==1)throw fail('ACTIVACION_VINCULO_CAMBIO');
+        }
+        await db.prepare(`UPDATE tiendanube_stock_outbox SET estado='sincronizado',ultimo_error=NULL,actualizado_at=NOW()
+          WHERE negocio_id=? AND estado='pendiente' AND envio_token IS NULL`).run(n);
+        await db.prepare(`UPDATE tiendanube_eventos SET sync_estado='ignorado',error='ANTERIOR_A_LA_ACTIVACION',procesado_at=NOW()
+          WHERE store_id=? AND procesado_at IS NULL AND topic='product/updated' AND sync_estado IN ('pendiente','reintento')`).run(store);
+        const activada=await db.prepare(`UPDATE tiendanube_conexiones SET sync_activada_at=?,sync_baseline_at=?,pausada=FALSE,sync_motivo_pausa=NULL,actualizada_at=NOW()
+          WHERE negocio_id=? AND store_id=? AND pausada=TRUE AND sync_lease_token IS NULL AND sync_reserva_token IS NULL`).run(corte,activadoAt,n,store);
+        if(Number(activada?.changes)!==1)throw fail('ACTIVACION_CONEXION_CAMBIO');
+        return {negocio_id:n,store_id:store,activada:true,corte_at:corte,baseline_at:activadoAt,variantes:variants.length,
+          unidades:variants.reduce((a,v)=>a+v.stock_remoto,0),stock_modificado:false,
+          advertencia:'Sincronización habilitada para este negocio. El motor solo corre si TIENDANUBE_SYNC_ENABLED=true en el servidor.'};
+      }
       return {version:VERSION,negocio_id:n,store_id:store,corte_consulta_at:corte,consultado_at:iso(now()),huella:hash(snapshot),
         modo:'solo_lectura',baseline_confirmable:false,baseline_guardado:false,sincronizacion_activada:false,stock_modificado:false,
         corte_exclusivo_verificado:false,bloqueos:unique(blockers),
@@ -274,7 +314,21 @@ export function crearServicioBaselineTiendanube({database,
     // old browser snapshot. Even equality cannot authorize activation.
     return {...result,coincide_con_preview:true,baseline_confirmable:false,baseline_guardado:false};
   }
-  return {preview,revalidar};
+  // One-shot activation of a fresh preview. Requires the exact view the
+  // administrator just read (same cutoff and digest, at most 15 minutes old),
+  // engines off, a paused connection and no prior baseline. Writes only the
+  // per-variant baseline (equal remote and local stock), the cutoff, and
+  // unpauses. Never adjusts stock, prices or money.
+  async function activar(n,input,actor){
+    if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>!['negocio_id','huella','corte_consulta_at','confirmo'].includes(k))
+      ||(input.negocio_id!==undefined&&input.negocio_id!==n)||typeof input.huella!=='string'||!/^[a-f0-9]{64}$/.test(input.huella)
+      ||typeof input.corte_consulta_at!=='string'||iso(input.corte_consulta_at)!==input.corte_consulta_at)throw fail('BASELINE_HUELLA_INVALIDA',400);
+    if(input.confirmo!==true)throw fail('ACTIVACION_SIN_CONFIRMACION',400);
+    const age=new Date(now()).valueOf()-new Date(input.corte_consulta_at).valueOf();
+    if(age<0||age>15*60*1000)throw fail('BASELINE_VISTA_VENCIDA');
+    return recolectar(n,actor,input.corte_consulta_at,{activar:true,huellaEsperada:input.huella});
+  }
+  return {preview,revalidar,activar};
 }
 
 export const baselineTiendanube=crearServicioBaselineTiendanube();

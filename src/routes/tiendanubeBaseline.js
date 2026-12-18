@@ -22,10 +22,16 @@ const mensajes={
   BASELINE_VISTA_VENCIDA:'La vista venció. Consultá nuevamente los datos actuales.',
   BASELINE_CAMBIO_DESDE_PREVIEW:'Los datos cambiaron desde la vista anterior. Volvé a consultar; no se guardó ni corrigió ningún stock.',
   BASELINE_CAMBIO_DURANTE_LECTURA:'Los datos cambiaron durante la lectura. Volvé a consultar; no se guardó ni corrigió ningún stock.',
+  ACTIVACION_SIN_CONFIRMACION:'Confirmá la activación antes de continuar.',
+  ACTIVACION_CON_BLOQUEOS:'Todavía hay diferencias o pendientes por resolver. No se activó la sincronización.',
+  ACTIVACION_CON_PEDIDOS_ABIERTOS:'Hay pedidos de Tiendanube abiertos antes del corte. Resolvelos antes de activar.',
+  ACTIVACION_VINCULO_CAMBIO:'Un vínculo cambió durante la activación. No se activó la sincronización.',
+  ACTIVACION_CONEXION_CAMBIO:'La conexión cambió durante la activación. No se activó la sincronización.',
 };
 
 // Mount after cargarUsuario, alongside the administrator integration router.
-// No /confirmar, /activar, stock-write, queue-ack or baseline-commit endpoint.
+// /activar is the only commit: a one-shot baseline + cutoff of a fresh view.
+// No stock-write, price-write or queue-ack endpoint.
 export function crearRouterBaselineTiendanube({servicio=baselineTiendanube}={}){
   const router=Router();
   router.use('/baseline',(req,res,next)=>{
@@ -42,11 +48,13 @@ export function crearRouterBaselineTiendanube({servicio=baselineTiendanube}={}){
     }catch(e){
       const code=Object.hasOwn(mensajes,e?.code)?e.code:'BASELINE_NO_VERIFICADA';
       const status=Number.isInteger(e?.status)&&e.status>=400&&e.status<=599?e.status:500;
-      res.status(status).json({code,error:mensajes[code]||'No se pudo verificar la revisión inicial. No se modificaron los inventarios.'});
+      res.status(status).json({code,error:mensajes[code]||'No se pudo verificar la revisión inicial. No se modificaron los inventarios.',
+        ...(Array.isArray(e?.bloqueos)?{bloqueos:e.bloqueos.filter(b=>typeof b==='string'&&/^[A-Z_]{1,80}$/.test(b))}:{})});
     }
   };
   router.get('/baseline/preview',handle((req,n)=>servicio.preview(n,req.usuarioId)));
   router.post('/baseline/revalidar',handle((req,n)=>servicio.revalidar(n,req.body,req.usuarioId)));
+  router.post('/baseline/activar',handle((req,n)=>servicio.activar(n,req.body,req.usuarioId)));
   return router;
 }
 

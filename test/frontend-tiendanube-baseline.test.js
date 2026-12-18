@@ -30,14 +30,38 @@ test('baseline UI exige admin y negocio antes de consultar datos de inventario',
     const b=browser(options);try{await b.mount();assert.equal(b.calls.length,0);assert.equal(b.el('table'),null);}finally{b.w.close();}
   }
 });
-test('baseline UI informa pausa y límites, muestra pares exactos y no ofrece activar ni corregir',async()=>{
+test('baseline UI informa pausa y límites, muestra pares exactos y solo ofrece activar con confirmación explícita',async()=>{
   const b=browser();try{
     await b.mount();assert.match(b.view.textContent,/Revisión inicial de inventarios/);assert.match(b.view.textContent,/solo lectura/);
     assert.match(b.view.textContent,/sincronización continúa pausada/);assert.match(b.view.textContent,/42\.500/);assert.match(b.view.textContent,/40\.000/);
     assert.match(b.view.textContent,/no confirma que el checkout aplique/);assert.match(b.view.textContent,/no demuestra que la captura sea completa/);
-    const buttons=[...b.view.querySelectorAll('button')].map(el=>el.textContent);assert.deepEqual(buttons,['Actualizar revisión','Volver a comparar esta misma vista']);
+    assert.match(b.view.textContent,/venta doble/);
+    const buttons=[...b.view.querySelectorAll('button')].map(el=>el.textContent);
+    assert.deepEqual(buttons,['Actualizar revisión','Volver a comparar esta misma vista','Activar sincronización']);
     assert.equal(b.calls.length,1);assert.equal(b.calls[0].path,'/tiendanube/baseline/preview?negocio_id=n1');
-    assert.equal(b.el('input'),null);assert.equal(b.el('form'),null);
+    assert.equal(b.view.querySelectorAll('input').length,1);assert.equal(b.el('input[name="confirmar_activacion"]').checked,false);assert.equal(b.el('form'),null);
+  }finally{b.w.close();}
+});
+test('activar sin marcar la confirmación no llama al servidor',async()=>{
+  const b=browser();try{
+    await b.mount();b.el('[data-tn-baseline-activate]').click();await flush();
+    assert.equal(b.calls.length,1);assert.match(b.view.textContent,/Marcá la confirmación/);
+  }finally{b.w.close();}
+});
+test('activar manda solo huella, corte y confirmación de la vista mostrada y muestra el resultado',async()=>{
+  const b=browser({respond:(path,opts)=>opts.method==='POST'?{negocio_id:'n1',activada:true,stock_modificado:false,corte_at:'2026-11-09T18:00:00.000Z',variantes:1,unidades:3}:report()});
+  try{
+    await b.mount();b.el('input[name="confirmar_activacion"]').checked=true;b.el('[data-tn-baseline-activate]').click();await flush();
+    const posts=b.calls.filter(c=>c.opts.method==='POST');assert.equal(posts.length,1);assert.equal(posts[0].path,'/tiendanube/baseline/activar');
+    assert.deepEqual(JSON.parse(posts[0].opts.body),{negocio_id:'n1',huella:'a'.repeat(64),corte_consulta_at:'2026-11-09T18:00:00.000Z',confirmo:true});
+    assert.match(b.view.textContent,/Sincronización activada/);assert.match(b.view.textContent,/3 unidad/);assert.equal(b.el('[data-tn-baseline-activate]'),null);
+  }finally{b.w.close();}
+});
+test('activación rechazada muestra bloqueos conocidos sin filtrar detalles internos',async()=>{
+  const b=browser({respond:(path,opts)=>{if(opts.method==='POST')throw Object.assign(Error('SECRET_CANARY'),{code:'ACTIVACION_CON_BLOQUEOS',bloqueos:['DIFERENCIA_STOCK']});return report();}});
+  try{
+    await b.mount();b.el('input[name="confirmar_activacion"]').checked=true;b.el('[data-tn-baseline-activate]').click();await flush();
+    assert.match(b.view.textContent,/No se activó/);assert.match(b.view.textContent,/stock local y el remoto son distintos/);assert.doesNotMatch(b.view.textContent,/SECRET_CANARY/);
   }finally{b.w.close();}
 });
 test('revalidación manda únicamente huella y corte exactos, repite lectura y no promete baseline guardado',async()=>{

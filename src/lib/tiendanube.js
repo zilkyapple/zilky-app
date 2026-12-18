@@ -9,6 +9,21 @@ export function stockPublicable(stock) {
   return Math.max(0, stock);
 }
 
+// La API 2025-03 devuelve inventory_levels en todas las tiendas, aunque tengan
+// un único depósito. Con una sola ubicación, variant.stock es exactamente el
+// stock de esa ubicación y un ajuste sin location_id se aplica a ella. Con dos
+// o más ubicaciones el stock agregado no puede ajustarse a ciegas.
+export function ubicacionUnicaCoherente(variante) {
+  if (!variante || !Object.hasOwn(variante, 'inventory_levels')) return true;
+  const niveles = variante.inventory_levels;
+  if (!Array.isArray(niveles) || niveles.length !== 1) return false;
+  const nivel = niveles[0];
+  if (!nivel || typeof nivel !== 'object') return false;
+  if (nivel.variant_id != null && String(nivel.variant_id) !== String(variante.id)) return false;
+  if (variante.stock === null || variante.stock === undefined) return nivel.stock === null || nivel.stock === undefined;
+  return Number.isSafeInteger(nivel.stock) && nivel.stock === variante.stock;
+}
+
 export function centavosAPesos(centavos) {
   if (!Number.isSafeInteger(centavos) || centavos < 0) throw new Error('Precio inválido');
   return (centavos / 100).toFixed(2);

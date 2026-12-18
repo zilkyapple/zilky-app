@@ -42,19 +42,25 @@ const errors={
   BASELINE_CAMBIO_DURANTE_LECTURA:'Los datos cambiaron durante la lectura. Actualizá la revisión; no se ajustó ningún stock.',
   BASELINE_VISTA_VENCIDA:'La vista venció. Actualizá la revisión.',
   BASELINE_PAGINACION_INESTABLE:'La paginación cambió o repitió pedidos. La lectura no pudo verificarse.',
+  ACTIVACION_SIN_CONFIRMACION:'Marcá la confirmación antes de activar.',
+  ACTIVACION_CON_BLOQUEOS:'Todavía hay diferencias o pendientes por resolver. No se activó la sincronización.',
+  ACTIVACION_CON_PEDIDOS_ABIERTOS:'Hay pedidos de Tiendanube abiertos antes del corte. Resolvelos antes de activar.',
+  ACTIVACION_VINCULO_CAMBIO:'Un vínculo cambió durante la activación. No se activó la sincronización.',
+  ACTIVACION_CONEXION_CAMBIO:'La conexión cambió durante la activación. No se activó la sincronización.',
 };
 const value=v=>v===null||v===undefined||v===''?'Sin dato':String(v);
 const pair=(a,b)=>`${esc(value(a))}<br><small>Tiendanube: ${esc(value(b))}</small>`;
 
-// Separate, administrator-only view. It deliberately offers no stock edit,
-// confirmation, activation, order adoption or storefront-disable control.
+// Separate, administrator-only view. It offers no stock edit, order adoption
+// or storefront-disable control. Its only write is the one-shot activation of
+// the exact view on screen, confirmed explicitly by the administrator.
 export async function tiendanubeBaselineView(view,ctx){
   const {negocio,setHTML}=ctx;
   if(ctx.admin!==true){setHTML(view,'<div class="empty-state"><p>Esta revisión es exclusiva del administrador.</p></div>');return;}
   if(!negocio){setHTML(view,'<div class="empty-state"><p>Elegí el negocio que querés revisar.</p></div>');return;}
   const root=document.createElement('section');root.className='tienda-admin';view.replaceChildren(root);
   const valid=()=>root.isConnected&&view.contains(root)&&ctx.admin===true&&ctx.negocio===negocio&&(!ctx.valid||ctx.valid());
-  let report=null,busy=false,message='';
+  let report=null,busy=false,message='',activated=null,activationBlockers=[];
   const call=async(path,opts)=>{
     if(!valid())throw Error('Pantalla vencida');
     const response=await ctx.api(path,opts);
@@ -81,12 +87,20 @@ export async function tiendanubeBaselineView(view,ctx){
       <button type="button" class="btn btn-secondary" data-tn-baseline-refresh ${busy?'disabled':''}>Actualizar revisión</button></header>
       <p class="ta-notice">La sincronización continúa pausada. Esta pantalla no modifica stock, no publica productos, no registra ventas ni elimina la web original de Zilky.</p>
       <p role="status" aria-live="polite">${esc(busy?'Leyendo datos para comparar…':message)}</p>
-      ${report?`<section class="card ta-form"><h2>Falta conciliar antes de activar</h2>
+      ${activated?`<section class="card ta-form"><h2>Sincronización activada</h2><p>Corte: ${esc(activated.corte_at)} · ${esc(activated.variantes)} variante(s) · ${esc(activated.unidades)} unidad(es) como punto de partida.</p><p>No se modificó ningún stock. Podés pausarla desde la pantalla de conexión.</p></section>`:''}
+      ${report&&!activated?`<section class="card ta-form"><h2>Falta conciliar antes de activar</h2>
         <p>Fecha límite de la consulta: ${esc(report.corte_consulta_at)}. Es un filtro de lectura, no un corte exclusivo confirmado.</p>
         <ul>${report.bloqueos.map(c=>`<li>${esc(labels[c]||'Hay un dato pendiente de revisión.')}</li>`).join('')}</ul>
         <p>${esc(report.paginacion_pedidos?.paginas_recorridas||0)} páginas consultadas. ${report.paginacion_pedidos?.fin_observado?'Se observó una última página; eso no demuestra que la captura sea completa ni atómica.':'La lista de pedidos no llegó a un final verificable.'}</p>
         <button type="button" class="btn btn-secondary" data-tn-baseline-revalidate ${busy?'disabled':''}>Volver a comparar esta misma vista</button>
-        <p class="ta-hint">Una coincidencia de datos no guarda una base inicial ni activa la conexión. No hay un botón de activación en esta etapa.</p></section>
+        <p class="ta-hint">Comparar de nuevo no guarda una base inicial ni activa la conexión.</p></section>
+        <section class="card ta-form" data-tn-activation><h2>Activar sincronización</h2>
+        <p>Guarda el stock de esta vista como punto de partida y toma la fecha de la consulta como corte: los pedidos de Tiendanube anteriores no se importan. Desde ese momento una venta en Tiendanube descuenta el stock en Zilky y una venta o ajuste en Zilky actualiza Tiendanube.</p>
+        <p class="ta-notice">Si se vende la última unidad en los dos canales casi al mismo tiempo, puede haber una venta doble. La sincronización se pausa sola al detectarlo; confirmá cada pedido de Tiendanube antes de entregar.</p>
+        <p class="ta-hint">El motor solo corre cuando el servidor tiene habilitada la sincronización. Esta acción no modifica stock, precios ni cobros.</p>
+        ${activationBlockers.length?`<ul>${activationBlockers.map(c=>`<li>${esc(labels[c]||'Hay un dato pendiente de revisión.')}</li>`).join('')}</ul>`:''}
+        <label class="ta-check"><input type="checkbox" name="confirmar_activacion" ${busy?'disabled':''}> Revisé esta vista y quiero activar la sincronización de este negocio.</label>
+        <button type="button" class="btn btn-primary" data-tn-baseline-activate ${busy?'disabled':''}>Activar sincronización</button></section>
         <section class="card ta-form"><h2>Variantes vinculadas (${report.variantes.length})</h2><p>La relación usa identificadores exactos. El nombre es solo una referencia visual.</p>
         <div style="overflow-x:auto"><table><thead><tr><th>Prenda / IDs</th><th>SKU local / remoto</th><th>Talle</th><th>Color</th><th>Stock</th><th>Precio a 30 días</th><th>Precio contado</th><th>Revisión</th></tr></thead><tbody>${rows||'<tr><td colspan="8">No hay variantes disponibles para comparar.</td></tr>'}</tbody></table></div>
         <p class="ta-hint">El contado de referencia es el precio publicado menos $2.500 por prenda. Esta lectura no confirma que el checkout aplique ese descuento.</p></section>
@@ -106,7 +120,23 @@ export async function tiendanubeBaselineView(view,ctx){
     }catch(e){if(valid()){report=null;message=errors[e?.code]||'No se pudo verificar la lectura. No se modificaron los inventarios.';}}
     finally{if(valid()){busy=false;render();}}
   }
+  async function activate(){
+    if(!valid()||busy||!report)return;
+    const box=root.querySelector('input[name="confirmar_activacion"]');
+    if(!box?.checked){message=errors.ACTIVACION_SIN_CONFIRMACION;render();return;}
+    busy=true;message='';activationBlockers=[];render();
+    try{
+      const r=await call('/tiendanube/baseline/activar',{method:'POST',body:JSON.stringify({negocio_id:negocio,huella:report.huella,corte_consulta_at:report.corte_consulta_at,confirmo:true})});
+      if(r?.activada!==true||r.stock_modificado!==false)throw Error('Respuesta inválida');
+      activated=r;message='Sincronización activada para este negocio.';
+    }catch(e){if(valid()){
+      activationBlockers=Array.isArray(e?.bloqueos)?e.bloqueos.filter(c=>typeof c==='string'):[];
+      message=errors[e?.code]||'No se pudo activar. La conexión sigue pausada y no se modificaron los inventarios.';
+    }}
+    finally{if(valid()){busy=false;render();}}
+  }
   root.addEventListener('click',e=>{
+    if(e.target.closest('[data-tn-baseline-activate]'))void activate();
     if(e.target.closest('[data-tn-baseline-refresh]'))void load();
     if(e.target.closest('[data-tn-baseline-revalidate]'))void load(true);
   });

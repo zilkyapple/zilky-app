@@ -73,7 +73,7 @@ async function api(path, opts = {}) {
     clearToken();
     showAuthScreen();
   }
-  if (!res.ok) throw Object.assign(new Error(body?.error || `Error ${res.status}`), {status:res.status,...(typeof body?.code==='string'?{code:body.code}:{})});
+  if (!res.ok) throw Object.assign(new Error(body?.error || `Error ${res.status}`), {status:res.status,...(typeof body?.code==='string'?{code:body.code}:{}),...(Array.isArray(body?.bloqueos)?{bloqueos:body.bloqueos}:{})});
   return body;
 }
 

@@ -22,7 +22,8 @@ async function fixture(){
     return current().query(sql,params);
   },transaction:fn=>als.getStore()?fn():pg.transaction(tx=>als.run(tx,fn)),prepare(sql){
     let i=0;const converted=sql.replace(/\?/g,()=>'$'+(++i));
-    return {get:async(...params)=>(await db.query(converted,params)).rows[0],all:async(...params)=>(await db.query(converted,params)).rows};
+    return {get:async(...params)=>(await db.query(converted,params)).rows[0],all:async(...params)=>(await db.query(converted,params)).rows,
+      run:async(...params)=>({changes:(await db.query(converted,params)).affectedRows??0})};
   }};
   await pg.exec(`
     CREATE TABLE negocios(id TEXT PRIMARY KEY,organizacion_id TEXT);
@@ -222,4 +223,65 @@ test('proveedor inválido, otro store y pedido posterior al filtro no producen b
     await assert.rejects(f.service.preview('n1','admin'),{code:'BASELINE_RESPUESTA_REMOTA_INVALIDA'});
     f.pages=[{}];await assert.rejects(f.service.preview('n1','admin'),{code:'BASELINE_RESPUESTA_REMOTA_INVALIDA'});f.noWrites();
   }finally{await f.pg.close();}
+});
+
+// One-shot activation: the only commit path of the baseline service.
+async function activationFixture(){
+  const f=await fixture();
+  await f.pg.exec(`ALTER TABLE tiendanube_conexiones ADD COLUMN sync_motivo_pausa TEXT, ADD COLUMN actualizada_at TIMESTAMPTZ;
+    ALTER TABLE tiendanube_stock_outbox ADD COLUMN ultimo_error TEXT, ADD COLUMN actualizado_at TIMESTAMPTZ;
+    ALTER TABLE tiendanube_eventos ADD COLUMN error TEXT;`);
+  f.sqlCalls.length=0;return f;
+}
+const activation=view=>({...reference(view),confirmo:true});
+test('activar guarda baseline igual al stock, fija el corte, quita la pausa y no escribe stock remoto',async()=>{
+  const f=await activationFixture();try{
+    await f.pg.exec(`INSERT INTO tiendanube_stock_outbox(producto_id,negocio_id,stock_deseado,version,estado,envio_put_iniciado) VALUES('p1','n1',3,1,'pendiente',FALSE);
+      INSERT INTO tiendanube_eventos VALUES(1,'101','product/updated','11','hash',1,'pendiente',NULL,NULL);`);
+    const product=rawProduct();product.variants[0].inventory_levels=[{id:9,variant_id:111,location_id:'L1',stock:3}];f.product=product;
+    const view=await f.service.preview('n1','admin');
+    assert.ok(view.bloqueos.includes('SALIDAS_PENDIENTES_O_INCIERTAS'));assert.ok(view.bloqueos.includes('EVENTOS_PENDIENTES_O_EN_REVISION'));
+    assert.ok(!view.bloqueos.includes('MULTIPLES_UBICACIONES_NO_CONFIGURADAS'));
+    const r=await f.service.activar('n1',activation(view),'admin');
+    assert.equal(r.activada,true);assert.equal(r.stock_modificado,false);assert.equal(r.variantes,1);assert.equal(r.unidades,3);
+    const con=(await f.pg.query('SELECT pausada,sync_activada_at,sync_baseline_at FROM tiendanube_conexiones')).rows[0];
+    assert.equal(con.pausada,false);assert.equal(con.sync_activada_at.toISOString(),view.corte_consulta_at);assert.ok(con.sync_baseline_at);
+    const link=(await f.pg.query('SELECT sync_stock_remoto,sync_baseline_at FROM tiendanube_variantes')).rows[0];
+    assert.equal(link.sync_stock_remoto,3);assert.ok(link.sync_baseline_at);
+    assert.equal((await f.pg.query('SELECT estado FROM tiendanube_stock_outbox')).rows[0].estado,'sincronizado');
+    const ev=(await f.pg.query('SELECT sync_estado,error,procesado_at FROM tiendanube_eventos')).rows[0];
+    assert.equal(ev.sync_estado,'ignorado');assert.equal(ev.error,'ANTERIOR_A_LA_ACTIVACION');assert.ok(ev.procesado_at);
+    assert.equal((await f.pg.query('SELECT stock FROM productos')).rows[0].stock,3);
+    assert.equal(f.apiCalls.some(c=>c.method!=='GET'),false);
+    await assert.rejects(f.service.preview('n1','admin'),{code:'BASELINE_REQUIERE_PAUSA'});
+  }finally{await f.pg.close();}
+});
+test('activar exige confirmación explícita, vista fresca y la misma huella',async()=>{
+  const f=await activationFixture();try{
+    const view=await f.service.preview('n1','admin');
+    await assert.rejects(f.service.activar('n1',reference(view),'admin'),{code:'ACTIVACION_SIN_CONFIRMACION',status:400});
+    await assert.rejects(f.service.activar('n1',{...activation(view),confirmo:'true'},'admin'),{code:'ACTIVACION_SIN_CONFIRMACION'});
+    await assert.rejects(f.service.activar('n1',{...activation(view),stock:9},'admin'),{code:'BASELINE_HUELLA_INVALIDA'});
+    await assert.rejects(f.service.activar('n1',{...activation(view),huella:'b'.repeat(64)},'admin'),{code:'BASELINE_CAMBIO_DESDE_PREVIEW'});
+    await assert.rejects(f.service.activar('n1',{...activation(view),corte_consulta_at:'2026-11-09T17:44:59.000Z'},'admin'),{code:'BASELINE_VISTA_VENCIDA'});
+    await assert.rejects(f.service.activar('n1',activation(view),'emp'),{code:'BASELINE_SIN_PERMISO'});
+    f.sync=true;await assert.rejects(f.service.activar('n1',activation(view),'admin'),{code:'BASELINE_REQUIERE_MOTORES_APAGADOS'});f.sync=false;
+    f.noWrites();assert.equal((await f.pg.query('SELECT pausada FROM tiendanube_conexiones')).rows[0].pausada,true);
+  }finally{await f.pg.close();}
+});
+test('activar se niega ante diferencias de stock, pedidos abiertos, avisos de pedidos o varias ubicaciones',async()=>{
+  const cases=[
+    [async f=>{const p=rawProduct();p.variants[0].stock=2;f.product=p;},'DIFERENCIA_STOCK'],
+    [async f=>{f.pages=[[rawOrder()]];},'PEDIDOS_EN_TRANSITO_O_SIN_CONCILIAR'],
+    [async f=>{await f.pg.exec(`INSERT INTO tiendanube_eventos VALUES(1,'101','order/created','40','hash',1,'pendiente',NULL,NULL)`);},'EVENTOS_PENDIENTES_O_EN_REVISION'],
+    [async f=>{await f.pg.exec(`INSERT INTO tiendanube_stock_outbox(producto_id,negocio_id,stock_deseado,version,estado,envio_put_iniciado) VALUES('p1','n1',2,1,'pendiente',FALSE)`);},'SALIDAS_PENDIENTES_O_INCIERTAS'],
+    [async f=>{const p=rawProduct();p.variants[0].inventory_levels=[{location_id:'L1',stock:2},{location_id:'L2',stock:1}];f.product=p;},'MULTIPLES_UBICACIONES_NO_CONFIGURADAS'],
+  ];
+  for(const [setup,code] of cases){
+    const f=await activationFixture();try{
+      await setup(f);const view=await f.service.preview('n1','admin');f.sqlCalls.length=0;
+      await assert.rejects(f.service.activar('n1',activation(view),'admin'),e=>e.code==='ACTIVACION_CON_BLOQUEOS'&&e.bloqueos.includes(code));
+      f.noWrites();assert.equal((await f.pg.query('SELECT pausada FROM tiendanube_conexiones')).rows[0].pausada,true);
+    }finally{await f.pg.close();}
+  }
 });
