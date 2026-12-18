@@ -4,7 +4,7 @@ import { hashPedidoPrivacidad } from './tiendanubePrivacidadService.js';
 
 const VERSION='tiendanube-baseline-lectura-v1';
 const DESCUENTO_CONTADO=250000;
-const MAX_VARIANTES=500,MAX_FILAS=1000,MAX_PAGINAS=10,POR_PAGINA=100;
+const MAX_VARIANTES=500,MAX_FILAS=1000,MAX_PAGINAS=10,POR_PAGINA=100,POR_PAGINA_PRODUCTOS=200;
 const fail=(code,status=409)=>Object.assign(new Error(code),{code,status});
 const localId=value=>{if(typeof value!=='string'||!/^[A-Za-z0-9_-]{1,200}$/.test(value))throw fail('BASELINE_IDENTIFICADOR_INVALIDO',400);return value;};
 const external=value=>{try{return validarIdExterno(value);}catch{throw fail('BASELINE_RESPUESTA_REMOTA_INVALIDA',502);}};
@@ -194,16 +194,27 @@ export function crearServicioBaselineTiendanube({database,
           throw fail(e?.status===401||e?.status===403?'BASELINE_ACCESO_REMOTO_REVOCADO':'BASELINE_LECTURA_REMOTA_FALLIDA',502);
         }
       };
+      // Read the catalog in pages instead of one request per product: the
+      // provider's leaky bucket (40 requests, 2/s) rejected the per-product
+      // loop with 429 once a store had ~40 linked products.
       const products=new Map(),remoteProducts=[];
+      const wanted=new Set();
       for(const link of local.links){
         if(String(link.store_id)!==store)continue;
-        const product=external(link.product_id);external(link.variant_id);
-        if(products.has(product))continue;
-        const raw=await get(`/products/${product}?fields=id%2Cattributes%2Cvariants`);
-        if(!raw||external(raw.id)!==product||!Array.isArray(raw.variants)||raw.variants.length>1000)throw fail('BASELINE_RESPUESTA_REMOTA_INVALIDA',502);
-        const ids=new Set();
-        for(const v of raw.variants){const id=external(v?.id);if(ids.has(id))throw fail('BASELINE_RESPUESTA_REMOTA_INVALIDA',502);ids.add(id);}
-        products.set(product,raw);
+        wanted.add(external(link.product_id));external(link.variant_id);
+      }
+      for(let page=1;wanted.size&&page<=MAX_PAGINAS;page++){
+        const rows=await get(`/products?page=${page}&per_page=${POR_PAGINA_PRODUCTOS}&fields=id%2Cattributes%2Cvariants`);
+        if(!Array.isArray(rows)||rows.length>POR_PAGINA_PRODUCTOS)throw fail('BASELINE_RESPUESTA_REMOTA_INVALIDA',502);
+        for(const raw of rows){
+          const product=external(raw?.id);
+          if(!Array.isArray(raw.variants)||raw.variants.length>1000)throw fail('BASELINE_RESPUESTA_REMOTA_INVALIDA',502);
+          if(products.has(product))throw fail('BASELINE_PAGINACION_INESTABLE',502);
+          const ids=new Set();
+          for(const v of raw.variants){const id=external(v?.id);if(ids.has(id))throw fail('BASELINE_RESPUESTA_REMOTA_INVALIDA',502);ids.add(id);}
+          if(wanted.has(product))products.set(product,raw);
+        }
+        if(rows.length<POR_PAGINA_PRODUCTOS||[...wanted].every(id=>products.has(id)))break;
       }
       const variants=local.links.map(link=>compararVariante(link,web.get(link.producto_id),products.get(String(link.product_id))));
       for(const v of variants)blockers.push(...v.bloqueos);

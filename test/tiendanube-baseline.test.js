@@ -63,7 +63,12 @@ async function fixture(){
       assert.match(path,/^\/(?:[a-z0-9/_?=&%-]+)$/i);
       if(remoteHook)await remoteHook({path,current:current()});
       const url=new URL(path,'https://fixture.test');
-      if(url.pathname==='/products/11')return structuredClone(product);
+      if(url.pathname==='/products'){
+        // Catalog list: the linked product among unrelated ones, page 1 only.
+        assert.equal(url.searchParams.get('per_page'),'200');
+        if(url.searchParams.get('page')!=='1')return [];
+        return product?[{id:99,attributes:[],variants:[{id:999}]},structuredClone(product)]:[];
+      }
       if(url.pathname==='/orders')return structuredClone(pages[Number(url.searchParams.get('page'))-1]??[]);
       throw Error('Unexpected remote route');
     }});
@@ -77,6 +82,8 @@ const reference=view=>({negocio_id:'n1',huella:view.huella,corte_consulta_at:vie
 test('baseline preview exacto es solo lectura: stocks, dos precios, SKU/talle/color, sin falsa activación',async()=>{
   const f=await fixture();try{
     const view=await f.service.preview('n1','admin');
+    // One catalog page plus one orders page: no per-product requests (429).
+    assert.deepEqual(f.apiCalls.map(c=>new URL(c.path,'https://x.test').pathname),['/products','/orders']);
     assert.equal(view.modo,'solo_lectura');assert.equal(view.baseline_confirmable,false);assert.equal(view.baseline_guardado,false);
     assert.equal(view.sincronizacion_activada,false);assert.equal(view.stock_modificado,false);assert.equal(view.corte_exclusivo_verificado,false);
     assert.match(view.huella,/^[a-f0-9]{64}$/);assert.deepEqual(view.bloqueos,['CORTE_REMOTO_NO_VERIFICABLE','PAGINACION_SIN_METADATOS']);

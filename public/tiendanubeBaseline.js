@@ -117,7 +117,7 @@ export async function tiendanubeBaselineView(view,ctx){
         revalidate?{method:'POST',body:JSON.stringify({negocio_id:negocio,huella:old.huella,corte_consulta_at:old.corte_consulta_at})}:undefined);
       report=safeReport(r);
       if(revalidate)message='La nueva lectura coincide con esta vista. La base inicial no se guardó y la conexión sigue pausada.';
-    }catch(e){if(valid()){report=null;message=errors[e?.code]||'No se pudo verificar la lectura. No se modificaron los inventarios.';}}
+    }catch(e){if(valid()){report=null;message=errors[e?.code]||(typeof e?.code==='string'&&e?.status&&typeof e.message==='string'?e.message.slice(0,300):'')||'No se pudo verificar la lectura. No se modificaron los inventarios.';}}
     finally{if(valid()){busy=false;render();}}
   }
   async function activate(){
