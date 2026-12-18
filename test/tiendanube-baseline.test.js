@@ -69,6 +69,7 @@ async function fixture(){
         if(url.searchParams.get('page')!=='1')return [];
         return product?[{id:99,attributes:[],variants:[{id:999}]},structuredClone(product)]:[];
       }
+      if(url.pathname==='/orders'&&pages==='sin-pedidos')throw Object.assign(Error('Tiendanube respondió 404'),{status:404});
       if(url.pathname==='/orders')return structuredClone(pages[Number(url.searchParams.get('page'))-1]??[]);
       throw Error('Unexpected remote route');
     }});
@@ -291,4 +292,13 @@ test('activar se niega ante diferencias de stock, pedidos abiertos, avisos de pe
       f.noWrites();assert.equal((await f.pg.query('SELECT pausada FROM tiendanube_conexiones')).rows[0].pausada,true);
     }finally{await f.pg.close();}
   }
+});
+
+test('baseline: una tienda sin pedidos (Tiendanube responde 404 en la página 1) es una lista vacía',async()=>{
+  const f=await fixture();try{
+    f.pages='sin-pedidos';
+    const view=await f.service.preview('n1','admin');
+    assert.deepEqual(view.pedidos,[]);assert.equal(view.paginacion_pedidos.fin_observado,true);
+    f.noWrites();
+  }finally{await f.pg.close();}
 });
