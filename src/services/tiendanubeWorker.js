@@ -1,11 +1,15 @@
 import { crearServicioTiendanubeSync } from './tiendanubeSyncService.js';
+import { crearServicioAltaTiendanube } from './tiendanubeAltaService.js';
 
 // Solo se inicia con habilitación explícita. No mantiene despierto al servidor
 // gratuito de Render ni ofrece sincronización instantánea mientras esté dormido.
-export function iniciarTiendanubeWorker({db,service,enabled=()=>process.env.TIENDANUBE_SYNC_ENABLED==='true',intervalMs=5000,onError=()=>{}}){
+export function iniciarTiendanubeWorker({db,service,alta,enabled=()=>process.env.TIENDANUBE_SYNC_ENABLED==='true',intervalMs=5000,onError=()=>{}}){
   const allowed=()=>typeof enabled==='function'?enabled():enabled===true;
   if(!allowed())return {activo:false,tick:async()=>({estado:'deshabilitado'}),stop(){}};
   const sync=service||crearServicioTiendanubeSync({db,enabled});
+  // New garments: one per tick, after the stock queue. Injected services in
+  // tests opt in explicitly.
+  const altas=alta!==undefined?alta:service?null:crearServicioAltaTiendanube({db});
   let busy=false,stopped=false;
   const tick=async()=>{
     if(busy||stopped||!allowed())return {estado:'omitido'};
@@ -24,6 +28,7 @@ export function iniciarTiendanubeWorker({db,service,enabled=()=>process.env.TIEN
             const result=await sync.procesarSalida(con.negocio_id);
             if(result.estado!=='sincronizado')break;
           }
+          if(altas&&!stopped)await altas.procesar(con.negocio_id,{max:1});
         }catch{
           // Un negocio averiado no bloquea el procesamiento de los demás.
           errores++;onError('TIENDANUBE_WORKER_ERROR');

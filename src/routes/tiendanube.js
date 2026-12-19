@@ -7,6 +7,7 @@ import { resumenPedidoTiendanube, cambiosPedidoTiendanube } from '../lib/tiendan
 import { tiendanubePrivacidadService,hashPedidoPrivacidad } from '../services/tiendanubePrivacidadService.js';
 import { crearServicioTiendanubeSync } from '../services/tiendanubeSyncService.js';
 import { crearServicioSetupTiendanube } from '../services/tiendanubeSetupService.js';
+import { crearServicioAltaTiendanube } from '../services/tiendanubeAltaService.js';
 
 export const tiendanubeAdminRouter = Router();
 export const tiendanubePublicaRouter = Router();
@@ -19,6 +20,7 @@ const contactEmail = 'zilkyindumentaria@gmail.com';
 const wrap = f => async(req,res,next) => {try {await f(req,res);} catch(e){next(e);}};
 const syncService=crearServicioTiendanubeSync({db});
 const setupService=crearServicioSetupTiendanube({db});
+const altaService=crearServicioAltaTiendanube({db});
 
 function payloadFirmado(req){
   const secret=process.env.TIENDANUBE_APP_SECRET;
@@ -65,6 +67,18 @@ tiendanubeAdminRouter.post('/pausar',wrap(async(req,res)=>{
   const conexion=await db.prepare("UPDATE tiendanube_conexiones SET pausada=TRUE,sync_motivo_pausa='PAUSA_ADMINISTRADOR',actualizada_at=NOW() WHERE negocio_id=? RETURNING negocio_id,sync_lease_token,sync_reserva_token").get(req.body.negocio_id);
   if(!conexion)throw error('La tienda todavía no está conectada',409);
   res.json({pausada:true,operacion_en_curso:!!(conexion.sync_lease_token||conexion.sync_reserva_token)});
+}));
+
+// Prendas nuevas de Zilky todavía sin vincular. El motor las crea solo; este
+// botón solo adelanta el próximo intento (también los que esperan reintento).
+tiendanubeAdminRouter.get('/altas',wrap(async(req,res)=>{
+  await negocioValido(req.query.negocio_id,req.usuarioId);
+  res.json({negocio_id:req.query.negocio_id,pendientes:await altaService.pendientes(req.query.negocio_id)});
+}));
+tiendanubeAdminRouter.post('/altas/procesar',wrap(async(req,res)=>{
+  await negocioValido(req.body.negocio_id,req.usuarioId);
+  const r=await altaService.procesar(req.body.negocio_id,{max:10,forzar:true});
+  res.json({negocio_id:req.body.negocio_id,...r,pendientes:await altaService.pendientes(req.body.negocio_id)});
 }));
 
 tiendanubeAdminRouter.get('/estado',wrap(async(req,res)=>{

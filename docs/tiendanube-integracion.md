@@ -251,3 +251,14 @@ de Tiendanube se confirma en Zilky antes de entregar.
 - Si hay diferencias, Zilky manda: con `corregir_diferencias:true` el stock observado en Tiendanube pasa a ser la base y la cola envía el stock de Zilky. Se niega si hay pedidos de Tiendanube desde el corte que Zilky no registró, o pedidos en cola, porque podrían explicar la diferencia.
 - Nunca reanuda con un envío incierto, un pedido en revisión, un lease o una reserva central. No modifica el stock de Zilky.
 - Editar stock a mano en el admin de Tiendanube pausa la conexión a los 60 s (`STOCK_REMOTO_CAMBIO_FUERA_DE_COLA`): el stock se cambia desde Zilky.
+
+## Prendas nuevas (desde 19/12/2026)
+
+El worker, después de la cola de stock, crea en Tiendanube una prenda de Zilky sin vincular por tick (`src/services/tiendanubeAltaService.js`), solo con la conexión activa:
+
+- Califica si tiene SKU, stock, precio a 30 días y ficha web (`tienda_productos`) con talle y color. Así quedan fuera filas como teléfonos.
+- Si el SKU ya existe en Tiendanube y no está vinculado, la vincula. Esto hace seguro el reintento tras una creación interrumpida.
+- Si hay una prenda vinculada con el mismo nombre, agrega la variante a ese producto, respetando el orden Color/Talle del producto.
+- Si no, crea el producto **oculto**, en la categoría con el mismo nombre si existe, con la foto (`foto_url`) aparte.
+- El punto de partida (`sync_stock_remoto`) es el stock que devuelve la API. La cola corrige cualquier diferencia.
+- Los fallos quedan en `tiendanube_altas` con espera creciente. La pantalla de conexión muestra "Prendas nuevas" y un botón "Crear ahora".
