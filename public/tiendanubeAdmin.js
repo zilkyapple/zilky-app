@@ -15,6 +15,10 @@ const blockingLabels={
   REVISIONES_PENDIENTES:'Hay movimientos que necesitan revisión manual.',
 };
 
+const altaLabels={SIN_SKU:'SKU',SIN_STOCK:'stock',SIN_PRECIO:'precio a 30 días',SIN_TALLE_O_COLOR:'talle y color en la tienda',SIN_NOMBRE:'nombre',
+  SKU_REMOTO_YA_VINCULADO:'ese SKU ya está vinculado a otra prenda',SKU_REMOTO_AMBIGUO:'ese SKU está repetido en Tiendanube',NOMBRE_EN_VARIOS_PRODUCTOS:'el nombre aparece en varios productos de Tiendanube',
+  ATRIBUTOS_REMOTOS_DISTINTOS:'el producto de Tiendanube no usa Color y Talle',TALLE_COLOR_YA_EXISTE_EN_TIENDANUBE:'ese talle y color ya existe en Tiendanube',LIMITE_API:'Tiendanube pidió esperar',ACCESO_REVOCADO:'Tiendanube rechazó el acceso'};
+
 export function validarAutorizacionTiendanube(value){
   if(typeof value!=='string'||value.length>2048)throw Error('URL de autorización inválida');
   const url=new URL(value);
@@ -32,7 +36,7 @@ export async function tiendanubeAdminView(view,ctx){
   const root=document.createElement('section');root.className='tienda-admin';view.replaceChildren(root);
   const query='?negocio_id='+encodeURIComponent(negocio);
   const valid=()=>root.isConnected&&view.contains(root)&&ctx.admin===true&&ctx.negocio===negocio&&(!ctx.valid||ctx.valid());
-  let estado=null,diagnostico=null,webhooks=null,webhooksError=false,privacidad=[],privacidadError=false,privacyLoaded=false,privacyDetail=null,locales=[],remotos=[],loading=false,busy=false,loadId=0,needsRefresh=false,catalogError=false,diagnosticError=false,pauseConfirm=false,notice='';
+  let estado=null,diagnostico=null,webhooks=null,webhooksError=false,privacidad=[],privacidadError=false,privacyLoaded=false,privacyDetail=null,locales=[],remotos=[],loading=false,busy=false,loadId=0,needsRefresh=false,catalogError=false,diagnosticError=false,pauseConfirm=false,notice='',altas=[],altasError=false,altasLoaded=false;
   const linkedLocal=()=>new Set((estado?.links||[]).map(item=>String(item.producto_id)));
   const linkedRemote=()=>new Set((estado?.links||[]).map(remoteKey));
   const paused=()=>estado?.conexion?.pausada===true&&diagnostico?.conexion?.pausada===true;
@@ -103,6 +107,7 @@ export async function tiendanubeAdminView(view,ctx){
       <div class="ta-actions"><button type="button" class="btn btn-secondary" data-tn-webhooks-register ${!canSetup()||setupBlocked()?'disabled':''}>Registrar notificaciones faltantes</button><button type="button" class="btn btn-secondary" data-tn-webhooks-verify ${!canSetup()?'disabled':''}>Verificar registro y recepción</button></div><p class="field-hint">Estas acciones requieren la conexión pausada. No activan el motor, no modifican stock ni crean compras de prueba.</p></section>`:''}
       <section class="card ta-form" data-tn-privacy><h2>Solicitudes de privacidad</h2>${privacidadError?'<p>No se pudieron consultar las solicitudes. No se puede dar por terminada la preparación de privacidad.</p>':!privacyLoaded?'<p>Pendiente de consultar.</p>':!privacidad.length?'<p>No hay solicitudes registradas para este negocio.</p>':`<ul>${privacidad.map(p=>`<li>${esc(privacyType[p.tipo]||'Solicitud de privacidad')} · ${esc(privacyState[p.estado]||'Estado sin comprobar')} · ${esc(dateLabel(p.creada_at))} <button type="button" class="btn btn-secondary" data-tn-privacy-open="${esc(p.id)}" ${busy||loading?'disabled':''}>Consultar resumen</button></li>`).join('')}</ul>`}${privacyReport()}</section>
       <section class="card ta-form"><h2>Variantes vinculadas</h2>${(estado?.links||[]).length?`<div class="table-responsive"><table><thead><tr><th>Prenda de Zilky</th><th>Stock local</th><th>Producto / variante Tiendanube</th><th>Estado</th></tr></thead><tbody>${estado.links.map(item=>`<tr><td>${esc(item.nombre||item.producto_id)}</td><td>${esc(stockLabel(item.stock))}</td><td>${esc(item.product_id)} / ${esc(item.variant_id)}</td><td>${esc(item.sincronizacion||'Pendiente de revisión')}</td></tr>`).join('')}</tbody></table></div>`:'<p>Todavía no hay variantes vinculadas para este negocio.</p>'}</section>
+      ${connected&&(altasLoaded||altasError)?`<section class="card ta-form" data-tn-altas><h2>Prendas nuevas</h2><p class="field-hint">Cuando cargás una prenda nueva en Zilky (con SKU, stock, precio a 30 días, talle y color en la tienda), se crea sola en Tiendanube <strong>oculta</strong> y queda vinculada. Si ya hay una prenda con el mismo nombre, se agrega como talle o color de esa.</p>${altasError?'<p class="ta-notice">No se pudieron consultar las prendas nuevas.</p>':!altas.length?'<p>No hay prendas nuevas pendientes. Todas las prendas de la tienda están vinculadas.</p>':`<ul>${altas.map(a=>`<li>${esc(a.nombre)}${a.talle||a.color?` · ${esc([a.color,a.talle].filter(Boolean).join(' / '))}`:''} · ${esc(a.faltan?.length?'Falta completar en Zilky: '+a.faltan.map(c=>altaLabels[c]||c).join(', '):a.error?'No se pudo crear: '+(altaLabels[a.error]||a.error)+'. Se reintenta solo.':'En espera, se crea en unos segundos.')}</li>`).join('')}</ul><button type="button" class="btn btn-secondary" data-tn-altas-run ${busy||loading?'disabled':''}>Crear ahora</button>`}</section>`:''}
       ${connected?`<form class="card ta-form" data-tn-form><h2>Vincular una variante existente</h2><p class="field-hint">Este paso asocia dos fichas existentes. No publica nuevas prendas ni habilita la sincronización.</p>
       ${catalogError?'<p class="ta-notice">No se pudo leer el catálogo de Tiendanube. Actualizá el estado para volver a intentar.</p>':''}
       ${needsRefresh?'<p class="ta-notice">No se confirmó el resultado anterior. Actualizá el estado antes de intentar otra vinculación.</p>':''}
@@ -115,7 +120,7 @@ export async function tiendanubeAdminView(view,ctx){
 
   async function load(){
     if(!valid()||busy)return;
-    const sequence=++loadId;loading=true;notice='';catalogError=false;diagnosticError=false;diagnostico=null;webhooks=null;webhooksError=false;privacidad=[];privacidadError=false;privacyLoaded=false;privacyDetail=null;pauseConfirm=false;render();
+    const sequence=++loadId;loading=true;notice='';altas=[];altasError=false;altasLoaded=false;catalogError=false;diagnosticError=false;diagnostico=null;webhooks=null;webhooksError=false;privacidad=[];privacidadError=false;privacyLoaded=false;privacyDetail=null;pauseConfirm=false;render();
     try{
       const response=await call('/tiendanube/estado'+query);
       if(!valid()||sequence!==loadId)return;
@@ -141,6 +146,12 @@ export async function tiendanubeAdminView(view,ctx){
           locales=(Array.isArray(catalogo?.locales)?catalogo.locales:[]).filter(item=>item&&typeof item.id==='string'&&item.id);
           remotos=(Array.isArray(catalogo?.remotos)?catalogo.remotos:[]).filter(item=>item&&remoteId(item.product_id)&&remoteId(item.variant_id));
         }catch{if(!valid()||sequence!==loadId)return;catalogError=true;}
+        try{
+          const response=await call('/tiendanube/altas'+query);
+          if(!valid()||sequence!==loadId)return;
+          if(!Array.isArray(response?.pendientes))throw Error('Prendas nuevas inválidas');
+          altas=response.pendientes.filter(a=>a&&typeof a.producto_id==='string');altasLoaded=true;
+        }catch{if(!valid()||sequence!==loadId)return;altasError=true;}
       }
       {
         try{
@@ -214,6 +225,19 @@ export async function tiendanubeAdminView(view,ctx){
     finally{if(valid()){busy=false;render();}}
   }
 
+  async function runAltas(){
+    if(!valid()||busy||loading)return;
+    busy=true;render();
+    try{
+      const response=await call('/tiendanube/altas/procesar',{method:'POST',body:JSON.stringify({negocio_id:negocio})});
+      if(!valid())return;
+      const hechas=(Array.isArray(response?.procesadas)?response.procesadas:[]).filter(r=>r?.estado==='hecho').length;
+      toast(hechas?`${hechas} prenda(s) creada(s) en Tiendanube y vinculada(s).`:'No se creó ninguna prenda. Revisá lo que falta completar.');
+      busy=false;await load();
+    }catch{if(valid())message('No se pudieron crear las prendas nuevas. Probá de nuevo en unos minutos.',true);}
+    finally{if(valid()){busy=false;render();}}
+  }
+
   async function openPrivacy(id){
     if(!valid()||busy||loading||!privacidad.some(p=>p.id===id))return;
     busy=true;privacyDetail=null;render();
@@ -235,6 +259,7 @@ export async function tiendanubeAdminView(view,ctx){
     if(button.hasAttribute('data-tn-pause-confirm-action'))void pause();
     if(button.hasAttribute('data-tn-webhooks-register'))void setupWebhooks('configurar');
     if(button.hasAttribute('data-tn-webhooks-verify'))void setupWebhooks('verificar');
+    if(button.hasAttribute('data-tn-altas-run'))void runAltas();
     if(button.hasAttribute('data-tn-privacy-open'))void openPrivacy(button.getAttribute('data-tn-privacy-open'));
   });
   root.addEventListener('change',event=>{
