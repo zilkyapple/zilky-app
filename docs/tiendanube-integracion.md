@@ -241,3 +241,13 @@ se detiene en revisión.
 Riesgo aceptado por el dueño: si la última unidad se vende casi al mismo tiempo en
 ambos canales puede haber una venta doble. El motor la detecta y se pausa; cada pedido
 de Tiendanube se confirma en Zilky antes de entregar.
+
+## Reanudar después de una pausa (desde 19/12/2026)
+
+`#/tiendanube/reanudar` (botón "Reanudar sincronización" en la pantalla de conexión cuando está pausada) usa `GET/POST /api/tiendanube/reanudar`.
+
+- La revisión lee el catálogo de Tiendanube y compara cada variante vinculada con `sync_stock_remoto` (lo último que el motor confirmó).
+- Si todo coincide, reanudar quita la pausa, marca como `ignorado` (`RESUELTO_AL_REANUDAR`) los `product/updated` en revisión y vuelve a encolar las salidas en revisión que no tienen un envío incierto.
+- Si hay diferencias, Zilky manda: con `corregir_diferencias:true` el stock observado en Tiendanube pasa a ser la base y la cola envía el stock de Zilky. Se niega si hay pedidos de Tiendanube desde el corte que Zilky no registró, o pedidos en cola, porque podrían explicar la diferencia.
+- Nunca reanuda con un envío incierto, un pedido en revisión, un lease o una reserva central. No modifica el stock de Zilky.
+- Editar stock a mano en el admin de Tiendanube pausa la conexión a los 60 s (`STOCK_REMOTO_CAMBIO_FUERA_DE_COLA`): el stock se cambia desde Zilky.

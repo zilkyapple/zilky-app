@@ -276,6 +276,7 @@ async function render() {
     else if (pedidosTiendanube) await viewTiendanubePedidos(view);
     else if (root === 'tiendanube' && parts.length === 2 && parts[1] === 'baseline') await viewTiendanube(view,'baseline');
     else if (root === 'tiendanube' && parts.length === 2 && parts[1] === 'privacidad') await viewTiendanube(view,'privacidad');
+    else if (root === 'tiendanube' && parts.length === 2 && parts[1] === 'reanudar') await viewTiendanube(view,'reanudar');
     else if (root === 'tiendanube') await viewTiendanube(view);
     else if (root === 'comprobantes') await viewComprobantes(view, parts[1] === 'cliente' ? parts[2] || null : null);
     else if (root === 'configuracion') await viewConfiguracion(view);
@@ -303,6 +304,7 @@ async function viewTiendanube(view,tipo='conexion') {
   };
   const component=tipo==='baseline'?(await import('./tiendanubeBaseline.js')).tiendanubeBaselineView:
     tipo==='privacidad'?(await import('./tiendanubePrivacidad.js')).tiendanubePrivacidadView:
+    tipo==='reanudar'?(await import('./tiendanubeReanudar.js')).tiendanubeReanudarView:
       (await import('./tiendanubeAdmin.js')).tiendanubeAdminView;
   if(valid())await component(view,{api:scopedApi,setHTML,negocio,toast,admin:true,valid});
 }
